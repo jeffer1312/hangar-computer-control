@@ -1,8 +1,10 @@
 //! JSON POST shared by the Jev and LLM clients (laco_uia.py:131-145), and Python's `json.dumps`.
 
 use std::fmt;
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::Value;
 
 /// A failure named like the Python exception it replaces, so messages keep the `<Tipo>: <msg>` shape.
@@ -12,11 +14,13 @@ pub struct Falha {
     pub msg: String,
     /// The HTTP status of a non-2xx answer.
     pub status: Option<u16>,
+    /// HTTP status when the provider refused the account (credit gone, key refused): no request of it will pass.
+    pub recusa: Option<u16>,
 }
 
 impl Falha {
     pub fn new(tipo: &'static str, msg: impl Into<String>) -> Falha {
-        Falha { tipo, msg: msg.into(), status: None }
+        Falha { tipo, msg: msg.into(), status: None, recusa: None }
     }
 
     /// Overload, rate limit or a network hiccup: the same request may work a moment later.
@@ -30,6 +34,11 @@ fn repetir(status: u16) -> bool { matches!(status, 429 | 503 | 529) }
 const ESPERAS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 const TETO_RETRY_AFTER: Duration = Duration::from_secs(5);
 const PISO_TENTATIVA: Duration = Duration::from_secs(1);
+
+/// A 400 counts as a refusal only when its body talks about credit or key: a big context or a wrong model fails
+/// that request alone.
+static RECUSA_400: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)credit|balance|billing|quota|api[ _-]?key|unauthori[sz]ed|permission").expect("regex"));
 
 impl fmt::Display for Falha {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -107,12 +116,16 @@ async fn uma_vez(http: &reqwest::Client, url: &str, corpo: &Value, chave: &str, 
             .map(|s| Duration::from_secs(s).min(TETO_RETRY_AFTER));
         let limite = 2000 + chave.len();
         let mut bruto = Vec::new();
-        while bruto.len() < limite {
+        // Classified on the whole body (capped): the reason may come after the part the message keeps.
+        while bruto.len() < 64 * 1024 {
             match r.chunk().await.map_err(|e| sem_espera(rede(e)))? {
                 Some(c) => bruto.extend_from_slice(&c),
                 None => break,
             }
         }
+        let codigo = status.as_u16();
+        let recusa = (matches!(codigo, 401..=403) || codigo == 400 && RECUSA_400.is_match(&String::from_utf8_lossy(&bruto)))
+            .then_some(codigo);
         bruto.truncate(limite);
         // Python cuts at byte 2000; a key straddling the cut is kept whole so it is redacted, never halved.
         let mut fim = bruto.len().min(2000);
@@ -124,8 +137,9 @@ async fn uma_vez(http: &reqwest::Client, url: &str, corpo: &Value, chave: &str, 
         if !chave.is_empty() {
             detalhe = detalhe.replace(chave, "[redigido]");
         }
-        let mut f = Falha::new("RuntimeError", format!("HTTP {} em {url}: {detalhe}", status.as_u16()));
-        f.status = Some(status.as_u16());
+        let mut f = Falha::new("RuntimeError", format!("HTTP {codigo} em {url}: {detalhe}"));
+        f.status = Some(codigo);
+        f.recusa = recusa;
         return Err((f, espera));
     }
     let bytes = r.bytes().await.map_err(|e| sem_espera(rede(e)))?;

@@ -46,6 +46,11 @@ No controlador (esta máquina, Linux ou Windows):
 - `LLM_PROXY_KEY` no ambiente e, se não for o padrão, `LLM_PROXY_URL` (padrão `http://127.0.0.1:8317/v1/chat/completions`)
   e `LLM_MODEL` (padrão `gpt-5.6-luna`). `LLM_EFFORT` (`low`/`medium`/`high`) vai como `reasoning_effort`;
   vazio não envia. Qualquer endpoint compatível com OpenAI `/v1/chat/completions` serve. Só é usado no fallback com imagem.
+  Se o provedor recusar a conta (HTTP 401/402/403, ou 400 falando de crédito ou chave), a ajuda passa a sair de
+  `LLM_LOCAL_CMD`, que usa a conta Claude logada na máquina (padrão
+  `claude -p --safe-mode --input-format stream-json --output-format stream-json --verbose --tools= --no-session-persistence --model sonnet`):
+  recebe no stdin uma mensagem stream-json com o texto e o print e devolve a linha `result`. O aviso no stderr leva
+  só o código HTTP, nunca o corpo da resposta.
 - `HCC_AGENT_CONFIG` apontando pro JSON que diz onde está o Windows (abaixo).
 
 No Windows controlado:

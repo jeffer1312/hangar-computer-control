@@ -23,8 +23,52 @@ async fn responde(r: ResponseTemplate) -> MockServer {
     s
 }
 
+/// The local fallback points nowhere: a test never reaches the account logged in on the machine.
 fn llm(s: &MockServer, key: Option<&str>) -> Llm {
-    Llm::new(s.uri(), "m".into(), None, key.map(str::to_owned))
+    let mut l = Llm::new(s.uri(), "m".into(), None, key.map(str::to_owned));
+    l.comando_local = vec!["/caminho/inexistente/claude".into()];
+    l
+}
+
+/// Stands in for `claude -p` in stream-json: keeps what came on stdin in `entrada` and prints a result line.
+fn comando_local(dir: &std::path::Path, resposta: &str) -> (Vec<String>, std::path::PathBuf) {
+    let entrada = dir.join("entrada.jsonl");
+    let saida = dir.join("saida.jsonl");
+    let linhas = [json!({"type": "system", "subtype": "init"}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": resposta})];
+    std::fs::write(&saida, linhas.map(|l| l.to_string()).join("\n")).unwrap();
+    let cmd = ["sh", "-c", r#"cat > "$0"; cat "$1""#].map(str::to_owned).into_iter()
+        .chain([entrada.display().to_string(), saida.display().to_string()]).collect();
+    (cmd, entrada)
+}
+
+// Credit gone (a 400 whose reason comes after the first 2000 bytes): the help comes from the local command, with
+// the screenshot, and later calls skip the provider.
+#[tokio::test]
+async fn llm_account_refusal_falls_back_to_local_command() {
+    let corpo = format!(r#"{{"error":{{"message":"{} Your credit balance is too low"}}}}"#, "x".repeat(2100));
+    let s = responde(ResponseTemplate::new(400).set_body_string(corpo)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (cmd, entrada) = comando_local(dir.path(), r#"{"interpretacao": "pela conta local", "acoes": []}"#);
+    let mut cliente = llm(&s, Some("KEY"));
+    cliente.comando_local = cmd;
+    assert_eq!(cliente.ajudar(&json!({}), PNG, T).await.interpretacao, "pela conta local");
+    assert_eq!(cliente.ajudar(&json!({}), PNG, T).await.interpretacao, "pela conta local");
+    assert_eq!(s.received_requests().await.unwrap().len(), 1, "the provider is asked once");
+    let pedido: Value = serde_json::from_str(std::fs::read_to_string(entrada).unwrap().trim()).unwrap();
+    assert_eq!(pedido["type"], "user");
+    let imagem = pedido["message"]["content"].as_array().unwrap().iter().find(|b| b["type"] == "image").cloned();
+    let png = base64::engine::general_purpose::STANDARD.encode(PNG);
+    assert_eq!(imagem, Some(json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}})));
+}
+
+// Without the local command the hint says the status and what is missing, never the provider's body.
+#[tokio::test]
+async fn llm_refusal_without_local_command_names_only_the_status() {
+    let s = responde(ResponseTemplate::new(401).set_body_string("chave sk-ant-123 inválida")).await;
+    let a = llm(&s, Some("KEY")).ajudar(&json!({}), PNG, T).await;
+    assert_eq!(a.interpretacao, "ajuda visual indisponível: RuntimeError: o auxiliar visual recusou a conta (HTTP 401) \
+        e o comando local (/caminho/inexistente/claude) não está instalado");
 }
 
 fn conteudo(texto: &str) -> ResponseTemplate {
@@ -141,13 +185,17 @@ async fn http_error_text_redacts_key() {
     let e = Jev::new(s.uri(), "segredo-123".into(), JEV_MODEL.into()).arriscado(&json!({}), "p", None, T).await.unwrap_err();
     let esperado = format!("token [redigido] inválido {}", "x".repeat(2000 - "token segredo-123 inválido ".len()));
     assert_eq!(e, format!("RuntimeError: HTTP 403 em {}: {esperado}", s.uri()));
+    // A refused account leaves the body out of the help's hint altogether.
     let a = llm(&s, Some("segredo-123")).ajudar(&json!({}), PNG, T).await;
-    assert!(!a.interpretacao.contains("segredo-123") && a.interpretacao.contains("[redigido]"));
+    assert!(!a.interpretacao.contains("segredo-123") && !a.interpretacao.contains("token"), "{}", a.interpretacao);
 
     // A key straddling byte 2000 is kept whole and redacted: no prefix of it survives.
     let s = responde(ResponseTemplate::new(500).set_body_string(format!("{}segredo-123", "x".repeat(1995)))).await;
     let e = Jev::new(s.uri(), "segredo-123".into(), JEV_MODEL.into()).arriscado(&json!({}), "p", None, T).await.unwrap_err();
     assert_eq!(e, format!("RuntimeError: HTTP 500 em {}: {}[redigido]", s.uri(), "x".repeat(1995)));
+    let s = responde(ResponseTemplate::new(500).set_body_string("token segredo-123 inválido")).await;
+    let a = llm(&s, Some("segredo-123")).ajudar(&json!({}), PNG, T).await;
+    assert!(!a.interpretacao.contains("segredo-123") && a.interpretacao.contains("[redigido]"), "{}", a.interpretacao);
 }
 
 #[tokio::test]
