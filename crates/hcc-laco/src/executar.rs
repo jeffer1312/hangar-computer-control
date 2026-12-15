@@ -414,14 +414,14 @@ fn enquadramento(vista: &Observation, janela: Option<&str>, tela: &[u8]) -> Opti
     Some((origem, largura / base.max(1.0)))
 }
 
-/// The app's part of a print of the whole screen, in image pixels (`Some(None)`: a print of one window is all app);
-/// `None` without the window in front, where the clock and the taskbar would count as the app changing.
-fn recorte(obs: &Observation, janela: Option<&str>, png: &[u8]) -> Option<Option<(u32, u32, u32, u32)>> {
-    if janela.is_some() { return Some(None); }
+/// The app's part of a print of the whole screen, in image pixels; a print of one window is all app. Without the
+/// window in front the whole print is compared: a clock may then count as a change, a stall is still seen.
+fn recorte(obs: &Observation, janela: Option<&str>, png: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    if janela.is_some() { return None; }
     let w = obs.windows.iter().find(|w| w.id == obs.foreground)?;
     let escala = crate::llm::dimensoes(png)?.0 as f64 / f64::from(obs.screen.width.max(1));
     let px = |v: i32| (f64::from(v.max(0)) * escala).round() as u32;
-    Some(Some((px(w.rect.0), px(w.rect.1), px(w.rect.2), px(w.rect.3))))
+    Some((px(w.rect.0), px(w.rect.1), px(w.rect.2), px(w.rect.3)))
 }
 
 /// On a skeleton, a DRILL per named container with unread children; inside a region, WIDEN back to the skeleton.
@@ -1062,7 +1062,7 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
         // An empty tree (GPUI, a drawn window) shows no change at all: the print tells a new screen and whether the
         // last action changed it.
         let miniatura = print.as_deref().filter(|_| obs.elements.is_empty())
-            .and_then(|p| crate::print::miniatura(p, recorte(&obs, lido_como.window.as_deref(), p)?));
+            .and_then(|p| crate::print::miniatura(p, recorte(&obs, lido_como.window.as_deref(), p)));
         if let Some(m) = &miniatura {
             if !prints_vistos.iter().any(|v| v.parecida(m)) { sem_tela_nova = 0; }
             let mudou_print = ultimo_print.as_ref().is_none_or(|a| !a.parecida(m));
