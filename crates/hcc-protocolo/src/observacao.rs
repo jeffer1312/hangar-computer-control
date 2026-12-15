@@ -73,6 +73,9 @@ pub struct Element {
     /// Direct children left unread (time, node or per-parent limit, or skeleton depth).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<u32>,
+    /// Another control answers at this one's center: it is under a modal or an overlay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub covered: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

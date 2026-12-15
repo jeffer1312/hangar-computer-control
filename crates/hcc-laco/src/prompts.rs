@@ -29,6 +29,9 @@ pub fn risco_pergunta() -> Value {
     })
 }
 
+pub const GEMEOS: &str = "Several controls with the same name are each outlined in a color on the screenshot `tela`. \
+Pick the outlined control that `goal` means; a control covered by a dialog or an overlay is not it. NONE when none is.";
+
 pub const PROPOSTA: &str = "Pick the proposed action that is the next step toward `goal` on the screenshot `tela`; \
 a quoted label names the control the action is meant to hit. NONE when no option is a step toward `goal`.";
 

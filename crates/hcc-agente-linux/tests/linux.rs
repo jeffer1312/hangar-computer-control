@@ -367,6 +367,9 @@ fn teclas_viram_codigos_evdev() {
     assert_eq!(evdev(&["Ctrl".into(),"a".into()]).unwrap(),vec![29,30]);
     assert_eq!(evdev(&["F13".into(),"Enter".into(),"0".into()]).unwrap(),vec![183,28,11]);
     assert!(evdev(&["ç".into()]).unwrap_err().contains("desconhecida"));
+    assert_eq!(evdev(&["ctrl".into(),"comma".into()]).unwrap(),vec![29,51]);
+    assert_eq!(evdev(&["period".into(),"minus".into(),"equal".into(),"slash".into(),"semicolon".into()]).unwrap(),vec![52,12,13,53,39]);
+    assert_eq!(evdev(&[",".into(),".".into(),"-".into(),"=".into()]).unwrap(),vec![51,52,12,13]);
     assert!(evdev(&[]).is_err()); assert!(evdev(&vec!["a".into();9]).is_err());
     assert!(evdev(&["f01".into()]).is_err()); assert!(evdev(&["f+1".into()]).is_err());
 }
@@ -733,16 +736,16 @@ fn password_without_confirmed_focus_does_not_type() {
 
 fn with_xdg_apps(test: &str, populate: impl FnOnce(&std::path::Path)) -> bool {
     if std::env::var("HCC_APPS_TEST").as_deref() == Ok(test) { return false; }
-    let root = std::env::temp_dir().join(format!("hcc-apps-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir(&root).unwrap();
+    let pasta = tempfile::tempdir().unwrap();
+    let root = pasta.path();
     for dir in ["user", "system", "extra"] { std::fs::create_dir_all(root.join(dir).join("applications")).unwrap(); }
-    populate(&root);
+    populate(root);
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"]).env("HCC_APPS_TEST", test)
         .env("XDG_DATA_HOME", root.join("user"))
         .env("XDG_DATA_DIRS", std::env::join_paths([root.join("system"), root.join("extra")]).unwrap())
         .output().unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    pasta.close().unwrap();
     assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child test did not run: {}", String::from_utf8_lossy(&output.stdout));
     true
@@ -1052,16 +1055,12 @@ fn text_into_a_named_field_pastes_symbols_but_a_password_is_typed() {
 
 #[test]
 #[ignore = "desktop real"]
-fn wayland_real_identifies_a_window_and_watches_idle() {
+fn wayland_real_identifies_a_window() {
     let ativa: Value = serde_json::from_slice(&std::process::Command::new("hyprctl").args(["-j", "activewindow"]).output().unwrap().stdout).unwrap();
     let id = hcc_agente_linux::wayland::identificador(ativa["title"].as_str().unwrap(), ativa["class"].as_str().unwrap()).unwrap();
     println!("identificador={id}");
     let png = std::process::Command::new("grim").args(["-T", &id, "-"]).output().unwrap();
     assert!(png.status.success() && png.stdout.starts_with(b"\x89PNG"), "{}", String::from_utf8_lossy(&png.stderr));
-    let parado = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    hcc_agente_linux::wayland::vigiar_ocioso(parado.clone()).unwrap();
-    std::thread::sleep(Duration::from_millis(2600));
-    println!("parado depois de 2,6 s: {}", parado.load(std::sync::atomic::Ordering::Relaxed));
 }
 
 /// The Editor (0xa) plus the user's terminal (0xb) in front.

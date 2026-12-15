@@ -22,6 +22,8 @@ pub fn evdev(names: &[String]) -> Result<Vec<u16>, String> {
             "home" => Some(102), "end" => Some(107), "pageup" => Some(104), "pagedown" => Some(109),
             "arrowleft" => Some(105), "arrowright" => Some(106), "arrowup" => Some(103),
             "arrowdown" => Some(108), "insert" => Some(110), "0" => Some(11),
+            "comma" | "," => Some(51), "period" | "." => Some(52), "minus" | "-" => Some(12), "equal" | "=" => Some(13),
+            "slash" | "/" => Some(53), "semicolon" | ";" => Some(39),
             _ => {
                 if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).filter(|n| key == format!("f{n}")) {
                     match n { 1..=10 => Some(58 + n), 11 => Some(87), 12 => Some(88), 13..=24 => Some(170 + n), _ => None }

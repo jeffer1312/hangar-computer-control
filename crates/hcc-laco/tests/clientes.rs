@@ -359,15 +359,42 @@ async fn imagem_typesafe() {
     assert_eq!(pedido.headers["typesafe-danger-zone-images"], "true");
 }
 
+fn png_de_verdade(largura: u32, altura: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(largura, altura, image::Rgba([40, 40, 40, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png
+}
+
+// The API refuses a side outside 280..=1568 and never resizes: a big print goes scaled down, a thin one padded.
 #[test]
-fn imagem_de_png_limites() {
+fn imagem_de_png_cabe_nos_limites() {
+    use image::GenericImageView;
     let i = Imagem::de_png(png(1280, 720)).unwrap();
     assert_eq!((i.largura, i.altura), (1280, 720));
-    let e = Imagem::de_png(png(1280, 2275)).unwrap_err();
-    assert!(e.contains("lado acima de 1568"), "{e}");
     assert!(Imagem::de_png(png(1568, 280)).is_ok());
-    assert!(Imagem::de_png(png(1280, 279)).is_err());
+    let alta = Imagem::de_png(png_de_verdade(1280, 2275)).unwrap();
+    assert_eq!((alta.largura, alta.altura), (882, 1568));
+    let fina = Imagem::de_png(png_de_verdade(1280, 200)).unwrap();
+    assert_eq!((fina.largura, fina.altura), (1280, 280));
+    let pequena = Imagem::de_png(png_de_verdade(150, 90)).unwrap();
+    assert_eq!((pequena.largura, pequena.altura), (280, 280));
+    for i in [&alta, &fina, &pequena] {
+        assert_eq!(image::load_from_memory(&i.png).unwrap().dimensions(), (i.largura as u32, i.altura as u32));
+    }
     assert!(Imagem::de_png(b"GIF89a\0\0\0\0\0\0\0\0\0\0\x05\0\0\0\x02\xd0".to_vec()).is_err());
+}
+
+// The long-context header only raises the limits: every TypeSafe request carries it, OpenRouter's none.
+#[tokio::test]
+async fn contexto_longo_em_todo_pedido_da_typesafe() {
+    let s = responde(risco_ok()).await;
+    Jev::new(s.uri(), "KEY".into(), JEV_MODEL.into()).arriscado(&json!({}), "p", None, T).await.unwrap();
+    let imagem = Imagem::de_png(png(1280, 720)).unwrap();
+    Jev::new(format!("{}/openrouter.ai/x", s.uri()), "KEY".into(), JEV_MODEL.into()).arriscado(&json!({}), "p", Some(&imagem), COM_IMAGEM).await.unwrap();
+    let pedidos = s.received_requests().await.unwrap();
+    assert_eq!(pedidos[0].headers["typesafe-danger-zone-long-context"], "true");
+    assert!(!pedidos[1].headers.contains_key("typesafe-danger-zone-long-context"));
 }
 
 #[tokio::test]
@@ -400,12 +427,15 @@ async fn http_429_is_asked_again_until_it_answers() {
     assert_eq!(s.received_requests().await.unwrap().len(), 2);
 }
 
+// `retry-after` sets the wait: one that fits the 5 s budget is asked again, one past it fails at once (the default
+// 0.5 s would have asked again both times).
 #[tokio::test]
-async fn retry_after_is_waited_before_asking_again() {
-    let s = em_sequencia(vec![(ResponseTemplate::new(529).insert_header("retry-after", "1"), 1), (risco_ok(), 1)]).await;
-    let inicio = std::time::Instant::now();
-    Jev::new(s.uri(), "KEY".into(), JEV_MODEL.into()).arriscado(&json!({}), "p", None, T).await.unwrap();
-    assert!(inicio.elapsed() >= Duration::from_secs(1), "{:?}", inicio.elapsed());
+async fn retry_after_decides_whether_to_ask_again() {
+    for (espera, pedidos, ok) in [("1", 2, true), ("10", 1, false)] {
+        let s = em_sequencia(vec![(ResponseTemplate::new(529).insert_header("retry-after", espera), 1), (risco_ok(), 1)]).await;
+        let r = Jev::new(s.uri(), "KEY".into(), JEV_MODEL.into()).arriscado(&json!({}), "p", None, T).await;
+        assert_eq!((s.received_requests().await.unwrap().len(), r.is_ok()), (pedidos, ok), "retry-after {espera}: {r:?}");
+    }
 }
 
 #[tokio::test]

@@ -54,6 +54,14 @@ pub fn dialogo_aberto(obs: &Observation) -> Option<(&hcc_protocolo::Element, Rec
     dialogos(obs).last()
 }
 
+/// The enabled controls with the role and name of the action's target, the target included; empty without a twin.
+pub fn gemeos<'a>(acao: &hcc_protocolo::Action, obs: &'a Observation) -> Vec<&'a hcc_protocolo::Element> {
+    let Some(alvo) = acao.target.as_deref().and_then(|id| obs.elements.iter().rfind(|e| e.id == id)) else { return Vec::new() };
+    if alvo.name.trim().is_empty() { return Vec::new(); }
+    let todos: Vec<_> = obs.elements.iter().filter(|e| e.enabled && e.role == alvo.role && e.name == alvo.name).collect();
+    if todos.len() < 2 { Vec::new() } else { todos }
+}
+
 /// The control's center lies in `r`.
 pub fn dentro_de(r: Rect, e: &hcc_protocolo::Element) -> bool {
     e.rect.is_some_and(|q| { let (x, y) = crate::candidatos::centro(q); r.0 <= x && x < r.2 && r.1 <= y && y < r.3 })
@@ -67,6 +75,8 @@ pub fn estado_compacto(
     hint: Option<&str>,
 ) -> Value {
     let janela = obs.windows.iter().find(|w| w.id == obs.foreground).map(|w| w.name.clone());
+    let gemeo = |e: &hcc_protocolo::Element| !e.name.trim().is_empty()
+        && obs.elements.iter().filter(|o| o.role == e.role && o.name == e.name).nth(1).is_some();
     let elementos: Vec<Value> = obs
         .elements
         .iter()
@@ -75,6 +85,14 @@ pub fn estado_compacto(
             m.insert("id".into(), json!(e.id));
             m.insert("role".into(), json!(e.role));
             m.insert("name".into(), json!(e.name));
+            // Same-named controls differ only by where they are and by what lies over them.
+            if let Some(r) = e.rect.filter(|_| gemeo(e)) {
+                let (x, y) = crate::candidatos::centro(r);
+                m.insert("at".into(), json!([x, y]));
+            }
+            if e.covered {
+                m.insert("covered".into(), json!(true));
+            }
             if let Some(v) = e.value.as_deref().filter(|v| !v.is_empty()) {
                 m.insert("value".into(), json!(v));
             }

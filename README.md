@@ -25,7 +25,10 @@ Como funciona, por ciclo:
 O print vai sempre ao provedor do Jev, sem exceção por segredo ou por alvo (o Jev já recebe por texto o que
 está na árvore). O formato depende do endereço do Jev: pelo OpenRouter a imagem só vale como parte `image_url`
 dentro do `state` (o campo `assets` é ignorado lá); na TypeSafe direta vai em `assets`, com o cabeçalho
-`TypeSafe-Danger-Zone-Images`. Pedido com o print que falha é refeito sem ele. Recusa do pedido (HTTP 4xx) ou
+`TypeSafe-Danger-Zone-Images`. A TypeSafe recusa imagem com lado fora de 280–1568 px: print maior vai reduzido, e
+o mais fino que isso (um diálogo pequeno) vai completado com borda. Todo pedido direto à TypeSafe leva
+`TypeSafe-Danger-Zone-Long-Context: true`, que só sobe o limite de contexto (mesmo preço). Pedido com o print que
+falha é refeito sem ele. Recusa do pedido (HTTP 4xx) ou
 estouro do teto desliga o print pelo resto do objetivo; falha passageira (429, 5xx, rede) só desliga depois de duas
 seguidas. HTTP 429, 503 e 529 são pedidos de novo até duas vezes (depois do `retry-after`, ou 0,5 s e 1 s), sempre
 dentro do prazo. Pedido com o print também tem teto de tempo próprio e só sai com prazo para refazer sem ele.
@@ -42,7 +45,8 @@ No controlador (esta máquina, Linux ou Windows):
   no Linux (renomeie e dê `chmod +x`), `windows-agent.exe` no Windows. Sem argumentos ele é o MCP (stdio);
   `hangar-computer-control agent --config <arquivo>` é o agente. Não precisa de Python nem de outro runtime.
 - `TYPESAFE_API_KEY` no ambiente (Jev) e, se não for o padrão, `JEV_ENDPOINT` (padrão `https://api.typesafe.ai/v1/systemone`)
-  e `JEV_MODEL` (padrão `jev-latest`). Vazio usa o padrão.
+  e `JEV_MODEL` (padrão `jev-1.14.0`, uma versão fixa: os limiares do laço foram ajustados nela; `jev-latest`
+  segue a última). Vazio usa o padrão.
 - `LLM_PROXY_KEY` no ambiente e, se não for o padrão, `LLM_PROXY_URL` (padrão `http://127.0.0.1:8317/v1/chat/completions`)
   e `LLM_MODEL` (padrão `gpt-5.6-luna`). `LLM_EFFORT` (`low`/`medium`/`high`) vai como `reasoning_effort`;
   vazio não envia. Qualquer endpoint compatível com OpenAI `/v1/chat/completions` serve. Só é usado no fallback com imagem.
@@ -128,7 +132,13 @@ Todas aceitam `alvo` (nome de um `<nome>-agent.json`); sem ele, vale o `HCC_AGEN
   recusado uma vez; se o Jev insistir, volta `parou: não confirmado: nada foi feito ainda…` (quem chamou decide). Depois de cada digitação num campo
   com nome, o laço confere o valor do campo na tela seguinte: valor diferente vira falha da ação (não progresso),
   o próximo passo passa pela ajuda visual e o motivo final diz com que valor o campo ficou. Controles de mesmo papel e nome (um interruptor
-  por linha de tabela) aparecem pro Jev com o rótulo da linha: `Button 'X' [linha: messages]`. No Linux o
+  por linha de tabela) aparecem pro Jev com o rótulo da linha: `Button 'X' [linha: messages]`. O rótulo vem da mesma
+  região do controle: um item da barra lateral na mesma altura não conta. O Jev recebe a posição (`at`) de cada controle
+  de mesmo papel e nome e, no Windows, `covered` quando outro controle responde no centro dele (um modal por cima).
+  Escolha abaixo de 80% entre esses controles (o `Atualizar` de um modal e o da página atrás dele), ou de um coberto,
+  é desempatada nesta ordem: o único que não está coberto; o Jev vendo cada um contornado de uma cor no print (cerca
+  de 1 s); a ajuda visual, valendo o controle sob o clique dela. Sem desempate, volta
+  `parou: ambíguo: N controles <papel> '<nome>' na tela…` e nada é feito. No Linux o
   documento da página rola pela roda do mouse (`scroll` up/down); com um diálogo aberto por cima, a roda vai no
   diálogo. Um caminho de arquivo em `dados` vira a opção de duplo clique no arquivo com esse nome em qualquer
   lista (seletor de arquivos KDE/GTK/Windows). Controle sem nome não ganha clique por coordenada. Retorna um texto com
@@ -148,7 +158,9 @@ Todas aceitam `alvo` (nome de um `<nome>-agent.json`); sem ele, vale o `HCC_AGEN
   Responde JSON: `decisao` (`agiu`, `parou`, ou `incerto` quando a ação estourou o prazo e pode ter rodado: não
   repita sem olhar a tela), `motivo` (o resultado da ação, como "usuário ativo", ou por que o laço parou), `acao`,
   `confianca`, `segundo` (o segundo colocado do Jev, quando ele mandou), `risco`, `entrega` e `tela_mudou`.
-  `executar=false` decide e para antes de agir.
+  `executar=false` decide e para antes de agir. Com confiança abaixo de 70% (e sem desempate pelo print entre
+  controles de mesmo nome) o `act` não age: volta `parou` com `incerto: o Jev escolheu …` e o segundo colocado;
+  descreva o controle com mais detalhe ou use teclado.
 - `ver_tela()`: print do desktop, devolve o caminho do PNG. Pra quando `objetivo` parou e você quer olhar.
 - `estado()`: diz se o desktop está acessível e a resolução.
 
@@ -319,7 +331,9 @@ visão); quem chama decide quando avisar o usuário. A última notificação sem
 - O mesmo aviso do aplicativo volta duas vezes: devolve o texto do aviso.
 - Sem progresso: 6 ciclos seguidos sem tela nova nesta execução (`parou: sem progresso: …`). Três ações
   seguidas sem efeito não param: o próximo passo passa pela ajuda visual pedindo outro caminho, e as mesmas
-  ações não voltam. Com a árvore vazia o efeito é desconhecido (não conta como "sem efeito").
+  ações não voltam. Com a árvore vazia (app GPUI no Linux, janela desenhada) quem diz se a tela é nova e se a ação
+  teve efeito é o print da janela, comparado numa grade de 64x36 tons de cinza (um relógio ou um cursor piscando não
+  contam).
 - `max_passos`/`limite_segundos`, só se quem chamou passar valores menores que os tetos.
 
 ## Limites conhecidos

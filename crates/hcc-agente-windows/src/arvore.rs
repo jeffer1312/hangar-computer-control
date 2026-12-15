@@ -333,7 +333,37 @@ pub(crate) fn ler(ua: &UIAutomation, scope: &Scope) -> Result<Lido, DesktopError
     for (_, ancestral, _) in pendentes {
         regras::somar_nao_lidos(&mut elements, ancestral, 1);
     }
+    marcar_cobertos(ua, &mut elements, &controles);
     Ok(Lido { foreground, windows, elements, truncated, janelas, controles })
+}
+
+/// `b` is `a` or one of its ancestors, within a few levels.
+fn sobe_ate(ua: &UIAutomation, walker: &uiautomation::UITreeWalker, a: &UIElement, b: &UIElement) -> bool {
+    let mut atual = a.clone();
+    for _ in 0..16 {
+        if ua.compare_elements(&atual, b).unwrap_or(false) { return true; }
+        match walker.get_parent(&atual) { Ok(p) => atual = p, Err(_) => return false }
+    }
+    false
+}
+
+/// Twins checked per read, and the time they may take: a table of identical buttons stays cheap.
+const MAX_GEMEOS: usize = 40;
+const PRAZO_GEMEOS: Duration = Duration::from_millis(1500);
+
+/// Asks UIA which control answers at each twin's center. One of the same app that is neither the twin, inside it,
+/// nor one of its containers is drawn over it (a GPUI modal over its page). Another program's window in front (the
+/// app read behind the user's) says nothing about the app; any failure leaves the twin uncovered too.
+fn marcar_cobertos(ua: &UIAutomation, elements: &mut [Element], controles: &HashMap<String, Controle>) {
+    let Ok(walker) = ua.get_control_view_walker() else { return };
+    let fim = Instant::now() + PRAZO_GEMEOS;
+    for i in regras::gemeos_na_tela(elements).into_iter().take(MAX_GEMEOS) {
+        if Instant::now() >= fim { break; }
+        let (Some(r), Some(c)) = (elements[i].rect, controles.get(&elements[i].id)) else { continue };
+        let Ok(achado) = ua.element_from_point(uiautomation::types::Point::new((r.0 + r.2) / 2, (r.1 + r.3) / 2)) else { continue };
+        let mesmo_app = matches!((achado.get_process_id(), c.el.get_process_id()), (Ok(a), Ok(b)) if a == b);
+        elements[i].covered = mesmo_app && !sobe_ate(ua, &walker, &achado, &c.el) && !sobe_ate(ua, &walker, &c.el, &achado);
+    }
 }
 
 /// The `spec.index`-th node with that role and name, in the order `ler` lists elements (breadth first).
@@ -431,6 +461,7 @@ fn elemento(el: &UIElement, senha: bool, indice: usize) -> Result<Option<Element
         actions,
         password: senha,
         unread: None,
+        covered: false,
         name,
         role,
     }))

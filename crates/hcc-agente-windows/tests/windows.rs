@@ -316,7 +316,7 @@ fn children_past_the_limit_become_unread_on_the_nearest_element() {
     assert_eq!(cortar_filhos(3), (3, 0));
     let el = |id: &str| hcc_protocolo::Element {
         id: id.into(), name: String::new(), role: "List".into(), value: None, enabled: true, rect: None,
-        focused: false, actions: vec![], password: false, unread: None,
+        focused: false, actions: vec![], password: false, unread: None, covered: false,
     };
     let mut elementos = vec![el("e0"), el("e1")];
     somar_nao_lidos(&mut elementos, Some(1), 5);
@@ -382,4 +382,17 @@ fn the_last_agent_input_is_the_latest_of_any_agent() {
     assert_eq!(mais_recente(Some(u32::MAX - 100), Some(200), 1_000), Some(200), "contador do Windows deu a volta");
     assert!(ocioso(10_000, 9_500, mais_recente(None, Some(9_500), 10_000)), "a entrada de outro agente não é do usuário");
     assert_eq!(mais_recente(None, Some(5_000_000), 10_000), None, "gravado antes de reiniciar: o relógio voltou a zero");
+}
+
+// Only controls with a twin on screen are hit-tested: one point query per control would cost seconds on a big tree.
+#[test]
+fn gemeos_para_conferir_por_ponto() {
+    let el = |id: &str, nome: &str, rect: Option<hcc_protocolo::Rect>| hcc_protocolo::Element {
+        id: id.into(), name: nome.into(), role: "Button".into(), value: None, enabled: true, rect,
+        focused: false, actions: vec![], password: false, unread: None, covered: false,
+    };
+    let r = |y: i32| Some(hcc_protocolo::Rect(10, y, 50, y + 20));
+    let elementos = vec![el("e0", "Atualizar", r(0)), el("e1", "Salvar", r(30)), el("e2", "Atualizar", r(60)),
+        el("e3", "", r(90)), el("e4", "", r(120)), el("e5", "Atualizar", None), el("e6", "Atualizar", Some(hcc_protocolo::Rect(10, 200, 10, 220)))];
+    assert_eq!(gemeos_na_tela(&elementos), vec![0, 2]);
 }

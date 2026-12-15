@@ -21,6 +21,8 @@ pub const LLM_MODELO: &str = "gpt-5.6-luna";
 /// logged in on the machine. Safe mode keeps the user's CLAUDE.md, hooks, plugins and MCP servers out.
 pub const LLM_LOCAL_CMD: &str = "claude -p --safe-mode --input-format stream-json --output-format stream-json --verbose --tools= --no-session-persistence --model sonnet";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const LADO_MIN: u64 = 280;
+const LADO_MAX: u64 = 1568;
 
 /// AJUDA_SCHEMA as strict mode takes it (Anthropic's and OpenAI's): no length or count limits, which ler_ajuda
 /// applies, and every property required (nullable ones are already `anyOf` null).
@@ -79,16 +81,27 @@ pub struct Imagem {
 }
 
 impl Imagem {
-    /// Typesafe takes 280 <= side <= 1568 (which also keeps the area within its 78,400..=2,458,624).
+    /// TypeSafe takes 280 <= side <= 1568 (which also keeps the area within its 78,400..=2,458,624) and refuses,
+    /// never resizes, anything else: a bigger print is scaled down, a thinner one padded at the bottom and right.
     pub fn de_png(png: Vec<u8>) -> Result<Imagem, String> {
         let (largura, altura) = dimensoes(&png).ok_or("sem assinatura PNG")?;
-        if largura.max(altura) > 1568 {
-            return Err(format!("lado acima de 1568: {largura}x{altura}"));
+        if largura.max(altura) <= LADO_MAX && largura.min(altura) >= LADO_MIN {
+            return Ok(Imagem { png, largura, altura });
         }
-        if largura.min(altura) < 280 {
-            return Err(format!("lado abaixo de 280: {largura}x{altura}"));
+        let mut img = image::load_from_memory(&png).map_err(|e| format!("{largura}x{altura}: {e}"))?.to_rgba8();
+        if largura.max(altura) > LADO_MAX {
+            let f = LADO_MAX as f64 / largura.max(altura) as f64;
+            let (l, a) = (((largura as f64 * f).round() as u32).max(1), ((altura as f64 * f).round() as u32).max(1));
+            img = image::imageops::resize(&img, l, a, image::imageops::FilterType::Triangle);
         }
-        Ok(Imagem { png, largura, altura })
+        if img.width().min(img.height()) < LADO_MIN as u32 {
+            let mut fundo = image::RgbaImage::from_pixel(img.width().max(LADO_MIN as u32), img.height().max(LADO_MIN as u32), image::Rgba([0, 0, 0, 255]));
+            image::imageops::replace(&mut fundo, &img, 0, 0);
+            img = fundo;
+        }
+        let mut saida = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut saida), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        Ok(Imagem { largura: u64::from(img.width()), altura: u64::from(img.height()), png: saida })
     }
 }
 

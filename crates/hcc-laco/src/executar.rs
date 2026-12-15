@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hcc_protocolo::{ActResult, Action, ActionType, Connector, Delivery, InputMode, Observation, RootSpec, Scope, Session, SessionError, recusa};
+use hcc_protocolo::{ActResult, Action, ActionType, Connector, Delivery, InputMode, Observation, Rect, RootSpec, Scope, Session, SessionError, recusa};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -37,6 +37,10 @@ const FRACO_COM_PRINT: f64 = 0.25;
 const DONE_COM_PRINT: f64 = 0.75;
 const TRUNCADA_COM_PRINT: f64 = 0.6;
 const LIMITE_BLOQUEIO: f64 = 0.5;
+/// Below this a pick among controls of the same role and name is checked on the print before acting.
+const LIMIAR_GEMEOS: f64 = 0.8;
+/// One step (`act`) acts only from this confidence: below it the caller hears the doubt instead of a wrong click.
+const LIMIAR_UM_PASSO: f64 = 0.7;
 /// `imagem` and `motivo` for the record, the reason masked before the cut so no piece of a secret survives it.
 fn envio_registro(envio: &Envio, secretos: &Segredos) -> (&'static str, Option<String>) {
     (envio.imagem, (!envio.motivo.is_empty()).then(|| secretos.texto(&envio.motivo).chars().take(300).collect()))
@@ -62,6 +66,8 @@ pub struct Opcoes {
     pub ver: bool,
     /// Decide the first step and stop before acting (the `act` tool with executar=false).
     pub so_decidir: bool,
+    /// The `act` tool: one step, taken only on a sure pick.
+    pub um_passo: bool,
 }
 
 struct Controle<'a> {
@@ -392,14 +398,29 @@ fn print_da_acao(pasta: &Path, ciclo: u32, acao: &Action, vista: &Observation, j
     ponto?;
     let lida;
     let tela = match print { Some(p) => p, None => { lida = std::fs::read(pasta.join(format!("tela-{ciclo}.png"))).ok()?; &lida[..] } };
+    let (origem, escala) = enquadramento(vista, janela, tela)?;
+    let marcado = crate::print::anotar(tela, caixa, ponto, origem, escala).ok()?;
+    let destino = pasta.join(format!("acao-{ciclo}.png"));
+    std::fs::write(&destino, marcado).ok().map(|()| destino)
+}
+
+/// Where screen point (0, 0) of the print sits and its pixels per screen pixel: a print of one window starts at it.
+fn enquadramento(vista: &Observation, janela: Option<&str>, tela: &[u8]) -> Option<((i32, i32), f64)> {
     let largura = crate::llm::dimensoes(tela)?.0 as f64;
     let (origem, base) = match janela.and_then(|j| vista.windows.iter().find(|w| w.id == j)) {
         Some(w) => ((w.rect.0, w.rect.1), f64::from(w.rect.2 - w.rect.0)),
         None => ((0, 0), f64::from(vista.screen.width)),
     };
-    let marcado = crate::print::anotar(tela, caixa, ponto, origem, largura / base.max(1.0)).ok()?;
-    let destino = pasta.join(format!("acao-{ciclo}.png"));
-    std::fs::write(&destino, marcado).ok().map(|()| destino)
+    Some((origem, largura / base.max(1.0)))
+}
+
+/// The app's part of a print of the whole screen, in image pixels; a print of one window is all app.
+fn recorte(obs: &Observation, janela: Option<&str>, png: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    if janela.is_some() { return None; }
+    let w = obs.windows.iter().find(|w| w.id == obs.foreground)?;
+    let escala = crate::llm::dimensoes(png)?.0 as f64 / f64::from(obs.screen.width.max(1));
+    let px = |v: i32| (f64::from(v.max(0)) * escala).round() as u32;
+    Some((px(w.rect.0), px(w.rect.1), px(w.rect.2), px(w.rect.3)))
 }
 
 /// On a skeleton, a DRILL per named container with unread children; inside a region, WIDEN back to the skeleton.
@@ -792,6 +813,10 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
     // No step budget: the run stops when it keeps coming back to screens it has already seen.
     let mut vistas: HashSet<AssinaturaTela> = HashSet::new();
     let mut sem_tela_nova = 0u32;
+    // An empty tree is the same every cycle: its prints stand in for the screens seen.
+    let mut prints_vistos: Vec<crate::print::Miniatura> = Vec::new();
+    let mut ultimo_print: Option<crate::print::Miniatura> = None;
+    let um_passo = op.um_passo;
     controle.rodar(registrar(&pasta, json!({"objetivo": op.texto, "dados": op.dados.keys().collect::<Vec<_>>()}), secretos)).await?;
     let arquivo = op.roteiros.as_deref().map(|p| roteiro::arquivo(p, &op.texto, &op.dados));
     let mut lido = arquivo.as_deref().filter(|_| !op.refazer).map(roteiro::carregar).transpose().map(Option::flatten);
@@ -1033,6 +1058,18 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
                 Err(e) => (Some(png), None, Some(Envio { imagem: "fora_do_limite", motivo: e })),
             },
         };
+        // An empty tree (GPUI, a drawn window) shows no change at all: the print tells a new screen and whether the
+        // last action changed it.
+        let miniatura = print.as_deref().filter(|_| obs.elements.is_empty())
+            .and_then(|p| crate::print::miniatura(p, recorte(&obs, lido_como.window.as_deref(), p)));
+        if let Some(m) = &miniatura {
+            if !prints_vistos.iter().any(|v| v.parecida(m)) { sem_tela_nova = 0; }
+            let mudou_print = ultimo_print.as_ref().is_none_or(|a| !a.parecida(m));
+            if let Some(ultima) = recentes.last_mut().filter(|r| r.screen_changed.is_none()) { ultima.screen_changed = Some(mudou_print); }
+            if let Some(u) = r.ultima.as_mut().filter(|u| u.entrega.is_some() && u.tela_mudou.is_none()) { u.tela_mudou = Some(mudou_print); }
+            prints_vistos.push(m.clone());
+        }
+        ultimo_print = miniatura;
         if barreiras.aviso_repetido(&obs).is_some() {
             let texto: String = secretos.texto(&aviso(&obs).unwrap_or_default()).chars().take(400).collect();
             r.motivo = format!("o aplicativo respondeu duas vezes com o mesmo aviso: {texto}"); return Ok(());
@@ -1122,7 +1159,8 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
             for proposta in propostas.iter().filter(|p| pode(p)) {
                 if !acoes.iter().any(|a| a.acao == proposta.acao) { acoes.push(proposta.clone()); }
             }
-            let proposta = pela_jev.or_else(|| propostas.first().filter(|p| !ambigua && pode(p)).map(|p| (p.clone(), 1.0)));
+            // One step never runs a proposal Jev did not pick: its confidence would be made up.
+            let proposta = pela_jev.or_else(|| propostas.first().filter(|p| !um_passo && !ambigua && pode(p)).map(|p| (p.clone(), 1.0)));
             if let Some((proposta, p)) = proposta {
                 let limite = controle.restante()?.min(Duration::from_secs(30));
                 let (risco, envio) = controle.medir("jev", Progresso::Jev, jev.arriscado(&estado, &proposta.descricao, imagem.as_ref(), limite)).await?;
@@ -1308,6 +1346,68 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
             r.passos.push(format!("{}. {} [{}]", r.passos.len() + 1, acoes[i].descricao, percentual(decisao.p)));
             continue;
         }
+        let mut i = i;
+        let mut desempatado = false;
+        let coberto = acoes.get(i).and_then(|c| c.acao.target.as_deref())
+            .and_then(|id| obs.elements.iter().rfind(|e| e.id == id)).is_some_and(|e| e.covered);
+        // Unsure between controls of the same role and name (a modal's button and the page's behind it), or sure of
+        // one the agent saw under something: the only twin in front wins; else Jev picks among the twins boxed in
+        // colors on the print; else the vision model's click; else the run stops with the doubt.
+        let gemeos = if ciclo < op.max_passos && (decisao.p < LIMIAR_GEMEOS || coberto) {
+            crate::estado::gemeos(&acoes.get(i).ok_or("IndexError: list index out of range")?.acao, &obs)
+        } else { Vec::new() };
+        if let [primeiro, ..] = gemeos[..] {
+            let (papel, nome) = (primeiro.role.clone(), primeiro.name.clone());
+            let tipo = acoes[i].acao.kind;
+            let de = |e: &hcc_protocolo::Element| acoes.iter().position(|c| c.acao.target.as_deref() == Some(e.id.as_str()) && c.acao.kind == tipo);
+            let livres: Vec<&hcc_protocolo::Element> = gemeos.iter().copied().filter(|e| !e.covered).collect();
+            let mut achado = match livres[..] { [e] if livres.len() < gemeos.len() => de(e), _ => None };
+            let mut como = "cobertos";
+            let rects: Option<Vec<Rect>> = gemeos.iter().map(|e| e.rect).collect();
+            if achado.is_none() && gemeos.len() <= crate::print::CORES.len() && imagem.is_some()
+                && let (Some(png), Some(rects)) = (print.as_deref(), rects)
+                && let Some((origem, escala)) = enquadramento(&obs, lido_como.window.as_deref(), png)
+                && let Ok(img) = crate::print::caixas(png, &rects, origem, escala).and_then(Imagem::de_png) {
+                let opcoes: Vec<String> = gemeos.iter().zip(crate::print::CORES).map(|(e, (cor, _))| format!("the control inside the {cor} box: {}",
+                    de(e).map_or_else(|| format!("{} '{}'", e.role, e.name), |j| acoes[j].descricao.clone()))).collect();
+                let estado = secretos.estado(op, &obs, recentes, None);
+                let limite = controle.restante()?.min(Duration::from_secs(30));
+                let (k, p) = controle.medir("jev", Progresso::Jev, jev.escolher(&estado, crate::prompts::GEMEOS, &opcoes, Some(&img), limite)).await?;
+                controle.rodar(registrar(&pasta, json!({"ciclo":ciclo, "caixas":opcoes, "escolha":k.map(|k| &opcoes[k]), "probability":p}), secretos)).await?;
+                achado = k.filter(|_| p >= LIMIAR_GEMEOS).and_then(|k| de(gemeos[k]));
+                como = "jev";
+            }
+            let mut ponto = None;
+            if achado.is_none() {
+                let pedido = format!("{} controls {papel} '{nome}' are on screen and the goal means one of them: answer with a mouse \
+                    click on that one, the one in front when a dialog covers the others.", gemeos.len());
+                let estado = secretos.estado(op, &obs, recentes, Some(&pedido));
+                let (ajuda, _, _) = ver(op, sessao.as_mut().ok_or("RuntimeError: sessão indisponível")?, controle, r, ciclo, &obs, &estado, secretos,
+                    print.as_deref(), jev, None, lido_como.window.as_deref()).await?;
+                ponto = ajuda.acoes.iter().find_map(|a| match (a.kind, a.x, a.y) { (ActionType::Mouse, Some(x), Some(y)) => Some((x, y)), _ => None });
+                let sob: Vec<&hcc_protocolo::Element> = ponto.map(|(x, y)| gemeos.iter().copied()
+                    .filter(|e| e.rect.is_some_and(|q| q.0 <= x && x < q.2 && q.1 <= y && y < q.3)).collect()).unwrap_or_default();
+                achado = match sob[..] { [e] => de(e), _ => None };
+                como = "captura";
+            }
+            controle.rodar(registrar(&pasta, json!({"ciclo":ciclo, "gemeos":gemeos.iter().map(|e| &e.id).collect::<Vec<_>>(), "por":como,
+                "ponto":ponto.map(|(x, y)| [x, y]), "desempate":achado.map(|j| &acoes[j].descricao)}), secretos)).await?;
+            let Some(j) = achado else {
+                r.motivo = format!("ambíguo: {} controles {papel} '{nome}' na tela; o Jev escolheu {} com {} e a captura não apontou um deles",
+                    gemeos.len(), acoes[i].descricao, percentual(decisao.p));
+                return Ok(());
+            };
+            if j != i {
+                let estado = secretos.estado(op, &obs, recentes, None);
+                let limite = controle.restante()?.min(Duration::from_secs(30));
+                let (risco, envio) = controle.medir("jev", Progresso::Jev, jev.arriscado(&estado, &acoes[j].descricao, imagem.as_ref(), limite)).await?;
+                let (envio, motivo) = envio_registro(sem_imagem.as_ref().unwrap_or(&envio), secretos);
+                controle.rodar(registrar(&pasta, json!({"ciclo":ciclo, "direta":acoes[j].descricao, "risky":risco, "imagem":envio, "motivo":motivo}), secretos)).await?;
+                decisao.risco = risco;
+                i = j;
+            }
+            desempatado = true;
+        }
         let mut candidato = acoes.get(i).ok_or("IndexError: list index out of range")?.clone();
         candidato.acao.input = modo_entrada(&candidato.acao, &obs, &aprendido, op.ver);
         candidato.acao.cursor = op.ver;
@@ -1332,6 +1432,11 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
             }
             if ciclo == op.max_passos { break; }
             if op.so_decidir { r.motivo = "decidido, sem agir".into(); return Ok(()); }
+            if um_passo && !desempatado && decisao.p < LIMIAR_UM_PASSO {
+                r.motivo = format!("incerto: o Jev escolheu {nome} com {}; um passo só age a partir de {}. {dica}",
+                    percentual(decisao.p), percentual(LIMIAR_UM_PASSO)).trim().into();
+                return Ok(());
+            }
             let s = sessao.as_mut().ok_or("RuntimeError: sessão indisponível")?;
             let rotulo = secretos.descricao(acao, &vista, false);
             let marcado = print_da_acao(&pasta, ciclo, acao, &vista, lido_como.window.as_deref(), print.as_deref());

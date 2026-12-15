@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use hcc_protocolo::{Action, ActionType, Direction, Element, MouseMode, Observation, Window};
+use hcc_protocolo::{Action, ActionType, Direction, Element, MouseMode, Observation, Rect, Window};
 
 use crate::barreiras::fecha_janela;
 use crate::tipos::Intencao;
@@ -74,16 +74,21 @@ pub fn descrever(acao: &Action, obs: &Observation, segredos: &HashSet<String>, c
 }
 
 /// Controls sharing role and name (one switch per table row) are told apart by the leftmost other named element
-/// on the same row: the row's label.
+/// on the same row and in the same region: the row's label. A region is anything several rows tall (a sidebar, a
+/// pane): a sidebar item at the same height belongs to another one.
 // ponytail: row = vertical overlap of rects; a table without rects or with wrapped rows gets no label.
 fn linha(e: &Element, obs: &Observation) -> Option<String> {
     if obs.elements.iter().filter(|o| o.role == e.role && o.name == e.name).count() < 2 { return None; }
     let r = e.rect?;
     let meio = |a: i32, b: i32| (i64::from(a) + i64::from(b)) / 2;
+    let alto = |q: Rect| i64::from(q.3) - i64::from(q.1);
+    let contem = |c: Rect, q: Rect| { let (x, y) = crate::candidatos::centro(q); c.0 <= x && x < c.2 && c.1 <= y && y < c.3 };
+    let regioes: Vec<Rect> = obs.elements.iter().filter_map(|c| c.rect).filter(|c| alto(*c) > 3 * alto(r)).collect();
     obs.elements.iter()
         .filter(|o| !o.name.trim().is_empty() && o.name != e.name)
         .filter_map(|o| o.rect.map(|q| (o, q)))
         .filter(|(_, q)| { let c = meio(q.1, q.3); i64::from(r.1) <= c && c <= i64::from(r.3) && q.2 <= r.2 })
+        .filter(|(_, q)| regioes.iter().all(|c| contem(*c, *q) == contem(*c, r)))
         .min_by_key(|(_, q)| q.0)
         .map(|(o, _)| o.name.chars().take(80).collect())
 }

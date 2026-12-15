@@ -41,6 +41,8 @@ pub struct State {
     pub captures: usize,
     pub observed: Vec<Instant>,
     pub cancel_after_act: Option<CancellationToken>,
+    /// The screenshot taken while this observation id is in front; a white one otherwise.
+    pub prints: std::collections::HashMap<String, Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -77,7 +79,7 @@ impl FakeConnector {
                 screenshot_error: None, close_error: None, close_pending: false, slow_drop: None, connect_error: None,
                 connect_pending: false, observe_pending: false, advance_on_act: true, advance_on_error: false,
                 act_deliveries: VecDeque::new(), scopes: vec![], advance_on_observe: false, fail_observe_at: None, shot_windows: vec![], modos: vec![],
-                connects: 0, closes: 0, captures: 0, observed: vec![], cancel_after_act: None,
+                connects: 0, closes: 0, captures: 0, observed: vec![], cancel_after_act: None, prints: Default::default(),
             })),
             entered: Arc::new(Notify::new()),
         }
@@ -114,7 +116,7 @@ impl Session for FakeSession {
         self.0.entered.notify_one();
         if pending { std::future::pending::<()>().await; }
         let mut s = self.0.state.lock().unwrap();
-        s.observed.push(Instant::now());
+        s.observed.push(crate::agora());
         match s.observe_errors.pop_front() {
             Some(e) => Err(e),
             None => Ok(s.views.front().unwrap().clone()),
@@ -125,7 +127,7 @@ impl Session for FakeSession {
         let mut s = self.0.state.lock().unwrap();
         assert_eq!(id, s.views.front().unwrap().observation_id);
         s.modos.push((action.input, action.cursor));
-        s.acts.push((Action { input: None, cursor: false, ..action.clone() }, id.into(), Instant::now()));
+        s.acts.push((Action { input: None, cursor: false, ..action.clone() }, id.into(), crate::agora()));
         if let Some(c) = &s.cancel_after_act { c.cancel(); }
         if let Some(e) = s.act_errors.pop_front() {
             if s.advance_on_error && s.views.len() > 1 { s.views.pop_front(); }
@@ -141,7 +143,7 @@ impl Session for FakeSession {
         s.shot_windows.push(window.map(str::to_owned));
         match &s.screenshot_error {
             Some(e) => Err(e.clone()),
-            None => Ok(png_1280x720()),
+            None => Ok(s.prints.get(&s.views.front().unwrap().observation_id).cloned().unwrap_or_else(png_1280x720)),
         }
     }
 

@@ -19,6 +19,7 @@ fn el(id: &str, name: &str, role: &str, actions: &[ElementAction], value: Option
         value: value.map(Into::into),
         enabled: true,
         rect,
+        covered: false,
         focused: false,
         actions: actions.to_vec(),
         password: false,
@@ -803,6 +804,37 @@ fn controles_de_mesmo_nome_levam_o_rotulo_da_linha() {
     assert_eq!(d("e1"), "invoke Button 'Cancelou a assinatura' [linha: messages]");
     assert_eq!(d("e4"), "invoke Button 'Cancelou a assinatura' [linha: message_deliveries]");
     assert_eq!(d("e5"), "invoke Button 'Salvar'");
+}
+
+// Jev sees where each of two same-named controls is and which one is under something else.
+#[test]
+fn estado_mostra_onde_ficam_os_gemeos() {
+    let atras = Element { covered: true, ..el("e1", "Atualizar", "Button", &[ElementAction::Invoke], None, Some(Rect(1145, 280, 1220, 304))) };
+    let tela = obs(vec![atras, el("e2", "Atualizar", "Button", &[ElementAction::Invoke], None, Some(Rect(1100, 597, 1179, 629))),
+        el("e3", "Salvar", "Button", &[ElementAction::Invoke], None, Some(Rect(0, 0, 10, 10)))]);
+    let e = hcc_laco::estado::estado_compacto("g", &Map::new(), &tela, &[], None);
+    assert_eq!((e["elements"][0]["at"].clone(), e["elements"][0]["covered"].clone()), (json!([1182, 292]), json!(true)));
+    assert_eq!(e["elements"][1]["at"], json!([1139, 613]));
+    assert!(e["elements"][1].get("covered").is_none(), "{}", e["elements"][1]);
+    assert!(e["elements"][2].get("at").is_none(), "{}", e["elements"][2]);
+}
+
+// Settings page beside a sidebar: the sidebar item on the same height is another region, never the row's label.
+#[test]
+fn rotulo_da_linha_fica_na_mesma_regiao() {
+    let tela = obs(vec![
+        el("e0", "Configurações", "Tab", &[], None, Some(Rect(21, 141, 283, 973))),
+        el("e1", "Beta", "TabItem", &[ElementAction::Select], None, Some(Rect(21, 282, 283, 314))),
+        el("e2", "Atualização", "Text", &[], None, Some(Rect(400, 268, 1131, 294))),
+        el("e3", "Atualizar", "Button", &[ElementAction::Invoke], None, Some(Rect(1145, 280, 1220, 304))),
+        el("e4", "Connect", "TabItem", &[ElementAction::Select], None, Some(Rect(21, 594, 283, 626))),
+        el("e5", "Cancelar", "Button", &[ElementAction::Invoke], None, Some(Rect(1012, 597, 1092, 629))),
+        el("e6", "Atualizar", "Button", &[ElementAction::Invoke], None, Some(Rect(1100, 597, 1179, 629))),
+    ]);
+    let invoke = |id: &str| Action { kind: ActionType::Invoke, target: Some(id.into()), ..Default::default() };
+    let d = |id: &str| descrever_acao(&invoke(id), &tela, &HashSet::new(), true);
+    assert_eq!(d("e3"), "invoke Button 'Atualizar' [linha: Atualização]");
+    assert_eq!(d("e6"), "invoke Button 'Atualizar' [linha: Cancelar]");
 }
 
 #[test]

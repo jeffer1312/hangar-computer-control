@@ -180,7 +180,7 @@
       "authorization": "Bearer KEY"
      },
      "body": {
-      "model": "jev-latest",
+      "model": "jev-1.14.0",
       "state": {
        "goal": "preencher o cadastro com ação",
        "data": {
@@ -427,7 +427,7 @@
       "authorization": "Bearer KEY"
      },
      "body": {
-      "model": "jev-latest",
+      "model": "jev-1.14.0",
       "state": {
        "goal": "preencher o cadastro com ação",
        "data": {
@@ -4839,7 +4839,7 @@
       "authorization": "Bearer KEY"
      },
      "body": {
-      "model": "jev-latest",
+      "model": "jev-1.14.0",
       "state": {
        "goal": "preencher o cadastro com ação",
        "data": {
@@ -5209,7 +5209,7 @@
       "authorization": "Bearer KEY"
      },
      "body": {
-      "model": "jev-latest",
+      "model": "jev-1.14.0",
       "state": {
        "goal": "preencher o cadastro com ação",
        "data": {
@@ -9593,7 +9593,7 @@
       "authorization": "Bearer KEY"
      },
      "body": {
-      "model": "jev-latest",
+      "model": "jev-1.14.0",
       "state": {
        "goal": "preencher o cadastro com ação",
        "data": {
@@ -14271,7 +14271,7 @@
       "authorization": "Bearer KEY"
      },
      "body": {
-      "model": "jev-latest",
+      "model": "jev-1.14.0",
       "state": {
        "goal": "preencher o cadastro com ação",
        "data": {
@@ -14682,7 +14682,7 @@
      "authorization": "Bearer KEY"
     },
     "body": {
-     "model": "jev-latest",
+     "model": "jev-1.14.0",
      "state": {
       "goal": "preencher o cadastro com ação",
       "data": {

@@ -140,6 +140,7 @@ impl Motor for MotorReal {
                 refazer: p.refazer,
                 ver: p.ver,
                 so_decidir: p.passo_unico == Some(false),
+                um_passo: p.passo_unico.is_some(),
             };
             let etapa = move |e: Progresso| progresso(rotulo(&e), imagem(&e));
             let r = executar(op, &conector, cancel, &etapa).await;
@@ -163,7 +164,7 @@ mod tests {
     #[test]
     fn default_endpoint_and_model_when_env_empty() {
         let jev = resolver_jev("k".into(), String::new(), String::new()).unwrap();
-        assert_eq!((jev.url.as_str(), jev.model.as_str()), ("https://api.typesafe.ai/v1/systemone", "jev-latest"));
+        assert_eq!((jev.url.as_str(), jev.model.as_str()), ("https://api.typesafe.ai/v1/systemone", "jev-1.14.0"));
         let jev = resolver_jev("k".into(), "http://x/decisions".into(), "~typesafe/jev-latest".into()).unwrap();
         assert_eq!((jev.url.as_str(), jev.model.as_str()), ("http://x/decisions", "~typesafe/jev-latest"));
         assert!(resolver_jev(String::new(), String::new(), String::new()).is_none());

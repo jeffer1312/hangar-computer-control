@@ -13,7 +13,8 @@ use crate::prompts::{DESFECHOS, PROPOSTA, REGRAS, REGRAS_LOTE, bloqueio_pergunta
 use crate::tipos::{Candidato, Decisao, Envio, Escolha, Intencao};
 
 pub const JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
-pub const JEV_MODEL: &str = "jev-latest";
+/// A release, not the `jev-latest` alias: the loop's thresholds were tuned against it.
+pub const JEV_MODEL: &str = "jev-1.14.0";
 /// TypeSafe refuses more than 255 options per question; 4 are left for DONE/WAIT/BLOCKED.
 pub const LOTE: usize = 251;
 /// A request with the screenshot waits at most this long, and only goes with `PRAZO_IMAGEM` left: a retry without
@@ -159,12 +160,14 @@ impl Jev {
 
     async fn pedir(&self, state: &Value, questions: &Value, imagem: Option<&Imagem>, timeout: Duration) -> Result<Map<String, Value>, Falha> {
         let mut corpo = json!({"model": self.model, "state": state, "questions": questions});
-        let mut cabecalhos: &[(&str, &str)] = &[];
+        let openrouter = self.url.contains("openrouter.ai");
+        // Only raises the limits: a request that fits them goes the same, one that does not stops failing.
+        let mut cabecalhos: Vec<(&str, &str)> = if openrouter { vec![] } else { vec![("TypeSafe-Danger-Zone-Long-Context", "true")] };
         if let Some(imagem) = imagem {
             let Value::Object(m) = &mut corpo["state"] else { return Err(Falha::new("TypeError", "state sem objeto para a imagem")) };
             let b64 = base64::engine::general_purpose::STANDARD.encode(&imagem.png);
             // OpenRouter silently drops `assets`: there the image only counts as an `image_url` part in `state`.
-            if self.url.contains("openrouter.ai") {
+            if openrouter {
                 m.insert("tela".into(), json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{b64}")}}));
             } else {
                 let r = format!("img-{}", uuid::Uuid::new_v4());
@@ -172,10 +175,10 @@ impl Jev {
                 let mut assets = Map::new();
                 assets.insert(r, json!({"type": "image", "data_base64": b64, "format": "png"}));
                 corpo["assets"] = Value::Object(assets);
-                cabecalhos = &[("TypeSafe-Danger-Zone-Images", "true")];
+                cabecalhos.push(("TypeSafe-Danger-Zone-Images", "true"));
             }
         }
-        let mut r = http::post(&self.http, &self.url, &corpo, &self.key, cabecalhos, timeout).await?;
+        let mut r = http::post(&self.http, &self.url, &corpo, &self.key, &cabecalhos, timeout).await?;
         match r["usage"]["input_tokens"].as_u64() {
             Some(n) => self.tokens.fetch_add(n, Ordering::Relaxed),
             None => self.sem_uso.fetch_add(1, Ordering::Relaxed),

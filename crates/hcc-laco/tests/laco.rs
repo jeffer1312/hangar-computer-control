@@ -33,9 +33,26 @@ async fn setup(answers: Vec<Answer>) -> (Opcoes, MockServer) {
         dados: json!({"nome":"Ana"}).as_object().unwrap().clone(), limite: seconds(240), config: Some(config),
         jev: Some(Jev::new(format!("{}/jev", server.uri()), "fake-key".into(), JEV_MODEL.into())),
         llm: Llm::new(format!("{}/llm", server.uri()), "fake-model".into(), None, Some("fake-key".into())),
-        roteiros: None, refazer: false, ver: false, so_decidir: false,
+        roteiros: None, refazer: false, ver: false, so_decidir: false, um_passo: false,
     };
     (op, server)
+}
+
+/// The tokio clock the fake stamps acts and looks with; the tests that measure gaps pause it around each action.
+fn agora() -> Instant { Instant::now() }
+
+/// Pauses the tokio clock while an action runs and resumes it at the next stage: the wait after an action is
+/// measured in paused time, the requests to the fake models stay on the real one.
+fn relogio_parado_nas_acoes() -> impl Fn(Progresso) + Send + Sync {
+    let parado = Arc::new(Mutex::new(false));
+    move |p| {
+        let mut parado = parado.lock().unwrap();
+        if matches!(p, Progresso::Acao(..)) {
+            tokio::time::pause(); *parado = true;
+        } else if *parado {
+            tokio::time::resume(); *parado = false;
+        }
+    }
 }
 
 async fn run(op: Opcoes, con: &FakeConnector) -> Resultado {
@@ -993,17 +1010,7 @@ async fn settle_waits_45s_after_launch() {
     let con = FakeConnector::new(vec![tree("o1", "")]);
     let (op, _server) = setup(vec![Answer::Choice("BLOCKED", 0.9, 0.05),
         help(json!([{"type":"launch","application":"editor"}])), select("launch editor"), done()]).await;
-    let paused = Arc::new(Mutex::new(false));
-    let clock = paused.clone();
-    let progress = move |p| {
-        let mut paused = clock.lock().unwrap();
-        if matches!(p, Progresso::Acao(..)) {
-            tokio::time::pause(); *paused = true;
-        } else if *paused {
-            tokio::time::resume(); *paused = false;
-        }
-    };
-    let r = executar(op, &con, CancellationToken::new(), &progress).await;
+    let r = executar(op, &con, CancellationToken::new(), &relogio_parado_nas_acoes()).await;
     assert!(r.ok, "{}", r.resumo());
     let s = con.state.lock().unwrap();
     let elapsed = s.observed.last().unwrap().duration_since(s.acts[0].2);
@@ -1737,7 +1744,7 @@ async fn blind_tree_does_not_count_actions_as_without_effect() {
         Answer::Vision(json!({"interpretacao":"a mensagem Teste aparece enviada na conversa", "acoes": []})),
         Answer::Choice("DONE", 0.9, 0.05), Answer::Choice("WAIT", 0.5, 0.05),
     ]).await;
-    let r = run(op, &con).await;
+    let r = executar(op, &con, CancellationToken::new(), &relogio_parado_nas_acoes()).await;
     assert_eq!(acts(&con).len(), 3, "{}", r.resumo());
     assert!(r.ok, "{}", r.resumo());
     assert!(r.motivo.contains("a mensagem Teste aparece enviada"), "{}", r.resumo());
@@ -2999,7 +3006,7 @@ async fn when_the_app_dialog_closes_the_loop_goes_back_to_the_app_window_not_the
 async fn effect_is_looked_for_soon_after_the_action() {
     let con = FakeConnector::new(vec![tree("o1", ""), tree("o2", "Ana")]);
     let (op, _server) = setup(vec![select("set_value"), done()]).await;
-    let r = run(op, &con).await;
+    let r = executar(op, &con, CancellationToken::new(), &relogio_parado_nas_acoes()).await;
     assert!(r.ok, "{}", r.resumo());
     let s = con.state.lock().unwrap();
     let agiu = s.acts[0].2;
@@ -3117,4 +3124,161 @@ async fn goals_launching_together_each_take_their_own_app_window() {
     let leu = |c: &FakeConnector, j: &str| c.state.lock().unwrap().scopes.iter().any(|s| s.window.as_deref() == Some(j));
     assert!(leu(&a, "wG") && !leu(&a, "wC"), "o editor ficou com quem o abriu");
     assert!(leu(&b, "wC") && !leu(&b, "wG"), "a calculadora ficou com quem a abriu");
+}
+
+
+/// A white print with a black block whose place depends on `i`: one screen per `i`.
+fn print_com_bloco(i: u32) -> Vec<u8> {
+    let mut img = image::RgbaImage::from_pixel(1280, 720, image::Rgba([255, 255, 255, 255]));
+    for x in (i * 130 % 1100)..(i * 130 % 1100 + 120) { for y in 300..380 { img.put_pixel(x, y, image::Rgba([0, 0, 0, 255])); } }
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png
+}
+
+fn cliques_sem_arvore(n: usize) -> Vec<Answer> {
+    [100, 200, 300, 400, 500, 600, 700, 750, 50].into_iter().take(n)
+        .flat_map(|x| [help(json!([{"type":"mouse","x":x,"y":300,"button":"left","mode":"click"}])), Answer::Risk(0.05)]).collect()
+}
+
+// A GPUI window on Linux has no tree at all: the print is what shows a new screen and an action's effect.
+#[tokio::test]
+async fn arvore_vazia_conta_tela_nova_pelo_print() {
+    let con = FakeConnector::new((0..10).map(|i| sem_controles(&format!("o{i}"))).collect());
+    { let mut s = con.state.lock().unwrap(); for i in 0..10 { s.prints.insert(format!("o{i}"), print_com_bloco(i)); } }
+    let (mut op, server) = setup(cliques_sem_arvore(9)).await;
+    op.max_passos = 8;
+    let r = run(op, &con).await;
+    assert_eq!(r.motivo, "limite de 8 ciclos; objetivo não confirmado", "{}", r.resumo());
+    assert_eq!(con.state.lock().unwrap().acts.len(), 8);
+    let riscos: Vec<Value> = bodies(&server).await.into_iter().filter(|b| b["questions"].get("action").is_none() && b.get("state").is_some()).collect();
+    assert_eq!(riscos[1]["state"]["recentActions"][0]["screenChanged"], true, "{}", riscos[1]["state"]);
+}
+
+// The same print every time is still no progress.
+#[tokio::test]
+async fn arvore_vazia_com_o_mesmo_print_para_sem_progresso() {
+    let con = FakeConnector::new((0..10).map(|i| sem_controles(&format!("o{i}"))).collect());
+    let (mut op, server) = setup(cliques_sem_arvore(6)).await;
+    op.max_passos = 20;
+    let r = run(op, &con).await;
+    assert!(r.motivo.starts_with("sem progresso: 6 ciclos seguidos sem tela nova"), "{}", r.resumo());
+    let riscos: Vec<Value> = bodies(&server).await.into_iter().filter(|b| b["questions"].get("action").is_none() && b.get("state").is_some()).collect();
+    assert_eq!(riscos[1]["state"]["recentActions"][0]["screenChanged"], false, "{}", riscos[1]["state"]);
+}
+
+/// A GPUI modal on Windows: its "Atualizar" sits beside "Cancelar", another "Atualizar" stays on the page behind it.
+fn dois_atualizar(id: &str) -> Observation {
+    let botao = |id: &str, nome: &str, r: [i32; 4]| json!({"id":id, "name":nome, "role":"Button", "value":null, "enabled":true,
+        "rect":r, "focused":false, "actions":["invoke"]});
+    serde_json::from_value(json!({
+        "observation_id": id, "connected": true, "session_id": 1, "foreground": "w1",
+        "windows": [{"id":"w1", "name":"Hangar", "process_id":10, "class_name":"Zed::Window", "rect":[0,0,1920,1040]}],
+        "elements": [
+            {"id":"e0", "name":"Atualização", "role":"Text", "value":null, "enabled":true, "rect":[400,268,1131,294], "focused":false, "actions":[]},
+            botao("e1", "Atualizar", [1145,280,1220,304]), botao("e2", "Cancelar", [1012,597,1092,629]), botao("e3", "Atualizar", [1100,597,1179,629]),
+        ],
+        "truncated":false, "timestamp":1.0, "screen":{"width":1920, "height":1080},
+    })).unwrap()
+}
+
+async fn um_passo(answers: Vec<Answer>) -> (Opcoes, MockServer) {
+    let (mut op, server) = setup(answers).await;
+    op.texto = "no diálogo, clicar no botão Atualizar ao lado de Cancelar".into();
+    op.dados = Map::new();
+    (op.max_passos, op.um_passo) = (1, true);
+    (op, server)
+}
+
+const ATUALIZAR_DA_PAGINA: &str = "invoke Button 'Atualizar' [linha: Atualização]";
+
+// Unsure between two controls of the same name: the click the vision model gives on the print picks the twin.
+#[tokio::test]
+async fn gemeos_incertos_desempatam_pelo_clique_na_captura() {
+    let con = FakeConnector::new(vec![dois_atualizar("o1"), dois_atualizar("o2")]);
+    let (op, server) = um_passo(vec![Answer::Select(ATUALIZAR_DA_PAGINA, 0.5, 0.05), Answer::Pick("NONE", 0.9),
+        help(json!([{"type":"mouse","x":759,"y":408,"button":"left","mode":"click","rotulo":"Atualizar do diálogo"}])),
+        Answer::Risk(0.05), done()]).await;
+    let r = run(op, &con).await;
+    let acts: Vec<Action> = con.state.lock().unwrap().acts.iter().map(|a| a.0.clone()).collect();
+    assert_eq!(acts, vec![action(json!({"type":"invoke","target":"e3"}))], "{}", r.resumo());
+    let ajuda = bodies(&server).await.into_iter().find(|b| b.get("messages").is_some()).unwrap();
+    assert!(ajuda.to_string().contains("2 controls Button 'Atualizar'"), "a dica cita os gêmeos: {ajuda}");
+}
+
+#[tokio::test]
+async fn gemeos_sem_desempate_param_ambiguo() {
+    let con = FakeConnector::new(vec![dois_atualizar("o1"), dois_atualizar("o2")]);
+    let (op, _server) = um_passo(vec![Answer::Select(ATUALIZAR_DA_PAGINA, 0.5, 0.05), Answer::Pick("NONE", 0.9), help(json!([]))]).await;
+    let r = run(op, &con).await;
+    assert!(r.motivo.starts_with("ambíguo: 2 controles Button 'Atualizar'"), "{}", r.resumo());
+    assert!(con.state.lock().unwrap().acts.is_empty());
+}
+
+// Each twin boxed in its own color on the print: Jev picks the box, in about a second, before the vision model.
+#[tokio::test]
+async fn gemeos_desempatam_pelo_jev_nas_caixas_do_print() {
+    let con = FakeConnector::new(vec![dois_atualizar("o1"), dois_atualizar("o2")]);
+    let (op, server) = um_passo(vec![Answer::Select(ATUALIZAR_DA_PAGINA, 0.5, 0.05), Answer::Pick("[linha: Cancelar]", 0.9),
+        Answer::Risk(0.05), done()]).await;
+    let r = run(op, &con).await;
+    let acts: Vec<Action> = con.state.lock().unwrap().acts.iter().map(|a| a.0.clone()).collect();
+    assert_eq!(acts, vec![action(json!({"type":"invoke","target":"e3"}))], "{}", r.resumo());
+    assert_eq!(ajudas(&server).await, 0);
+}
+
+// The agent saw the page's button under the modal: the twin in front goes without asking anyone.
+#[tokio::test]
+async fn gemeo_coberto_sai_sem_perguntar() {
+    let coberto = |id| { let mut o = dois_atualizar(id); o.elements[1].covered = true; o };
+    let con = FakeConnector::new(vec![coberto("o1"), coberto("o2")]);
+    let (op, server) = um_passo(vec![Answer::Select(ATUALIZAR_DA_PAGINA, 0.5, 0.05), Answer::Risk(0.05), done()]).await;
+    let r = run(op, &con).await;
+    let acts: Vec<Action> = con.state.lock().unwrap().acts.iter().map(|a| a.0.clone()).collect();
+    assert_eq!(acts, vec![action(json!({"type":"invoke","target":"e3"}))], "{}", r.resumo());
+    assert_eq!(ajudas(&server).await, 0);
+}
+
+#[tokio::test]
+async fn gemeos_com_escolha_segura_nao_pedem_ajuda() {
+    let con = FakeConnector::new(vec![dois_atualizar("o1"), dois_atualizar("o2")]);
+    let (op, server) = um_passo(vec![Answer::Select("invoke Button 'Atualizar' [linha: Cancelar]", 0.9, 0.05), done()]).await;
+    let r = run(op, &con).await;
+    let acts: Vec<Action> = con.state.lock().unwrap().acts.iter().map(|a| a.0.clone()).collect();
+    assert_eq!(acts, vec![action(json!({"type":"invoke","target":"e3"}))], "{}", r.resumo());
+    assert_eq!(ajudas(&server).await, 0);
+}
+
+// A goal capped at one cycle is not the `act` tool: its pick runs as in any other goal.
+#[tokio::test]
+async fn objetivo_com_um_ciclo_nao_vira_act() {
+    let con = FakeConnector::new(vec![tree("o1", ""), tree("o2", "Ana")]);
+    let (mut op, _server) = setup(vec![Answer::Select("set_value", 0.5, 0.05), done()]).await;
+    op.max_passos = 1;
+    let r = run(op, &con).await;
+    assert_eq!(con.state.lock().unwrap().acts.len(), 1, "{}", r.resumo());
+}
+
+// One step (`act`) acts only on a sure pick: a coin flip comes back to the caller.
+#[tokio::test]
+async fn um_passo_incerto_nao_age() {
+    let con = FakeConnector::new(vec![tree("o1", ""), tree("o2", "Ana")]);
+    let (mut op, _server) = setup(vec![Answer::Select("set_value", 0.5, 0.05)]).await;
+    (op.max_passos, op.um_passo) = (1, true);
+    let r = run(op, &con).await;
+    assert!(r.motivo.starts_with("incerto: "), "{}", r.resumo());
+    assert!(r.motivo.contains("50%"), "{}", r.resumo());
+    assert!(con.state.lock().unwrap().acts.is_empty());
+    assert_eq!(r.ultima.map(|u| u.entrega), Some(None));
+}
+
+#[tokio::test]
+async fn um_passo_sem_arvore_incerto_nao_age() {
+    let con = FakeConnector::new(vec![sem_controles("o1"), tree("o2", "Ana")]);
+    let (mut op, _server) = setup(vec![help(json!([{"type":"mouse","x":100,"y":100,"rotulo":"engrenagem"}])),
+        Answer::Pick("engrenagem", 0.56), Answer::Risk(0.05)]).await;
+    (op.max_passos, op.um_passo) = (1, true);
+    let r = run(op, &con).await;
+    assert!(r.motivo.starts_with("incerto: "), "{}", r.resumo());
+    assert!(con.state.lock().unwrap().acts.is_empty());
 }
