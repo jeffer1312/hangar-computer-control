@@ -414,13 +414,14 @@ fn enquadramento(vista: &Observation, janela: Option<&str>, tela: &[u8]) -> Opti
     Some((origem, largura / base.max(1.0)))
 }
 
-/// The app's part of a print of the whole screen, in image pixels; a print of one window is all app.
-fn recorte(obs: &Observation, janela: Option<&str>, png: &[u8]) -> Option<(u32, u32, u32, u32)> {
-    if janela.is_some() { return None; }
+/// The app's part of a print of the whole screen, in image pixels (`Some(None)`: a print of one window is all app);
+/// `None` without the window in front, where the clock and the taskbar would count as the app changing.
+fn recorte(obs: &Observation, janela: Option<&str>, png: &[u8]) -> Option<Option<(u32, u32, u32, u32)>> {
+    if janela.is_some() { return Some(None); }
     let w = obs.windows.iter().find(|w| w.id == obs.foreground)?;
     let escala = crate::llm::dimensoes(png)?.0 as f64 / f64::from(obs.screen.width.max(1));
     let px = |v: i32| (f64::from(v.max(0)) * escala).round() as u32;
-    Some((px(w.rect.0), px(w.rect.1), px(w.rect.2), px(w.rect.3)))
+    Some(Some((px(w.rect.0), px(w.rect.1), px(w.rect.2), px(w.rect.3))))
 }
 
 /// On a skeleton, a DRILL per named container with unread children; inside a region, WIDEN back to the skeleton.
@@ -1061,7 +1062,7 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
         // An empty tree (GPUI, a drawn window) shows no change at all: the print tells a new screen and whether the
         // last action changed it.
         let miniatura = print.as_deref().filter(|_| obs.elements.is_empty())
-            .and_then(|p| crate::print::miniatura(p, recorte(&obs, lido_como.window.as_deref(), p)));
+            .and_then(|p| crate::print::miniatura(p, recorte(&obs, lido_como.window.as_deref(), p)?));
         if let Some(m) = &miniatura {
             if !prints_vistos.iter().any(|v| v.parecida(m)) { sem_tela_nova = 0; }
             let mudou_print = ultimo_print.as_ref().is_none_or(|a| !a.parecida(m));
@@ -1069,7 +1070,8 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
             if let Some(u) = r.ultima.as_mut().filter(|u| u.entrega.is_some() && u.tela_mudou.is_none()) { u.tela_mudou = Some(mudou_print); }
             prints_vistos.push(m.clone());
         }
-        ultimo_print = miniatura;
+        // A print that could not be read leaves the last one standing: the next comparison is still against a real screen.
+        if !obs.elements.is_empty() { ultimo_print = None; } else if miniatura.is_some() { ultimo_print = miniatura; }
         if barreiras.aviso_repetido(&obs).is_some() {
             let texto: String = secretos.texto(&aviso(&obs).unwrap_or_default()).chars().take(400).collect();
             r.motivo = format!("o aplicativo respondeu duas vezes com o mesmo aviso: {texto}"); return Ok(());
@@ -1364,10 +1366,16 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
             let mut achado = match livres[..] { [e] if livres.len() < gemeos.len() => de(e), _ => None };
             let mut como = "cobertos";
             let rects: Option<Vec<Rect>> = gemeos.iter().map(|e| e.rect).collect();
-            if achado.is_none() && gemeos.len() <= crate::print::CORES.len() && imagem.is_some()
-                && let (Some(png), Some(rects)) = (print.as_deref(), rects)
-                && let Some((origem, escala)) = enquadramento(&obs, lido_como.window.as_deref(), png)
-                && let Ok(img) = crate::print::caixas(png, &rects, origem, escala).and_then(Imagem::de_png) {
+            let caixas = match (achado, print.as_deref(), rects) {
+                (None, Some(png), Some(rects)) if gemeos.len() <= crate::print::CORES.len() && imagem.is_some() => Some(
+                    enquadramento(&obs, lido_como.window.as_deref(), png).ok_or_else(|| "print sem tamanho legível".to_owned())
+                        .and_then(|(origem, escala)| crate::print::caixas(png, &rects, origem, escala)).and_then(Imagem::de_png)),
+                _ => None,
+            };
+            if let Some(Err(e)) = &caixas {
+                controle.rodar(registrar(&pasta, json!({"ciclo":ciclo, "caixas_falhou":e}), secretos)).await?;
+            }
+            if let Some(Ok(img)) = caixas {
                 let opcoes: Vec<String> = gemeos.iter().zip(crate::print::CORES).map(|(e, (cor, _))| format!("the control inside the {cor} box: {}",
                     de(e).map_or_else(|| format!("{} '{}'", e.role, e.name), |j| acoes[j].descricao.clone()))).collect();
                 let estado = secretos.estado(op, &obs, recentes, None);

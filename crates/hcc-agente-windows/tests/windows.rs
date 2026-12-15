@@ -393,6 +393,7 @@ fn gemeos_para_conferir_por_ponto() {
     };
     let r = |y: i32| Some(hcc_protocolo::Rect(10, y, 50, y + 20));
     let elementos = vec![el("e0", "Atualizar", r(0)), el("e1", "Salvar", r(30)), el("e2", "Atualizar", r(60)),
-        el("e3", "", r(90)), el("e4", "", r(120)), el("e5", "Atualizar", None), el("e6", "Atualizar", Some(hcc_protocolo::Rect(10, 200, 10, 220)))];
-    assert_eq!(gemeos_na_tela(&elementos), vec![0, 2]);
+        el("e3", "", r(90)), el("e4", "", r(120)), el("e5", "Atualizar", None), el("e6", "Atualizar", Some(hcc_protocolo::Rect(10, 200, 10, 220))),
+        el("e7", "Atualizar", Some(hcc_protocolo::Rect(10, 800, 50, 820)))];
+    assert_eq!(gemeos_na_tela(&elementos, hcc_protocolo::Rect(0, 0, 1024, 768)), vec![0, 2]);
 }

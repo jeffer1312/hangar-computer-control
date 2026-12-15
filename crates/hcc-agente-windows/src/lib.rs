@@ -21,10 +21,13 @@ pub mod regras {
     use hcc_protocolo::{Action, Amount, Button, DesktopError, Direction, ErrorKind, MouseMode};
     use image::ImageEncoder;
 
-    /// The enabled, named controls with an on-screen rect whose role and name repeat: the only ones checked by a
-    /// point query for something drawn over them.
-    pub fn gemeos_na_tela(elementos: &[hcc_protocolo::Element]) -> Vec<usize> {
-        let visivel = |e: &hcc_protocolo::Element| e.enabled && !e.name.trim().is_empty() && e.rect.is_some_and(|r| r.2 > r.0 && r.3 > r.1);
+    /// The enabled, named controls whose center lies on `tela` and whose role and name repeat: the only ones checked
+    /// by a point query for something drawn over them.
+    pub fn gemeos_na_tela(elementos: &[hcc_protocolo::Element], tela: hcc_protocolo::Rect) -> Vec<usize> {
+        let visivel = |e: &hcc_protocolo::Element| e.enabled && !e.name.trim().is_empty() && e.rect.is_some_and(|r| {
+            let (x, y) = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+            r.2 > r.0 && r.3 > r.1 && tela.0 <= x && x < tela.2 && tela.1 <= y && y < tela.3
+        });
         (0..elementos.len()).filter(|&i| {
             let e = &elementos[i];
             visivel(e) && elementos.iter().enumerate().any(|(j, o)| j != i && visivel(o) && o.role == e.role && o.name == e.name)

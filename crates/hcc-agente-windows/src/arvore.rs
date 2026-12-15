@@ -337,14 +337,15 @@ pub(crate) fn ler(ua: &UIAutomation, scope: &Scope) -> Result<Lido, DesktopError
     Ok(Lido { foreground, windows, elements, truncated, janelas, controles })
 }
 
-/// `b` is `a` or one of its ancestors, within a few levels.
-fn sobe_ate(ua: &UIAutomation, walker: &uiautomation::UITreeWalker, a: &UIElement, b: &UIElement) -> bool {
+/// Whether `b` is `a` or one of its ancestors: `None` when UIA fails or the climb is too deep to tell.
+fn sobe_ate(ua: &UIAutomation, walker: &uiautomation::UITreeWalker, raiz: &UIElement, a: &UIElement, b: &UIElement) -> Option<bool> {
     let mut atual = a.clone();
-    for _ in 0..16 {
-        if ua.compare_elements(&atual, b).unwrap_or(false) { return true; }
-        match walker.get_parent(&atual) { Ok(p) => atual = p, Err(_) => return false }
+    for _ in 0..32 {
+        if ua.compare_elements(&atual, b).ok()? { return Some(true); }
+        if ua.compare_elements(&atual, raiz).ok()? { return Some(false); }
+        atual = walker.get_parent(&atual).ok()?;
     }
-    false
+    None
 }
 
 /// Twins checked per read, and the time they may take: a table of identical buttons stays cheap.
@@ -353,17 +354,37 @@ const PRAZO_GEMEOS: Duration = Duration::from_millis(1500);
 
 /// Asks UIA which control answers at each twin's center. One of the same app that is neither the twin, inside it,
 /// nor one of its containers is drawn over it (a GPUI modal over its page). Another program's window in front (the
-/// app read behind the user's) says nothing about the app; any failure leaves the twin uncovered too.
+/// app read behind the user's) says nothing about the app. The marks go out only when every twin on screen was
+/// checked: one left unchecked would look like the only twin in front.
 fn marcar_cobertos(ua: &UIAutomation, elements: &mut [Element], controles: &HashMap<String, Controle>) {
-    let Ok(walker) = ua.get_control_view_walker() else { return };
+    let gemeos = regras::gemeos_na_tela(elements, sessao_win::tela_virtual());
+    if gemeos.is_empty() { return; }
+    let (Ok(walker), Ok(raiz)) = (ua.get_control_view_walker(), ua.get_root_element()) else {
+        eprintln!("gêmeos sem conferência por ponto: UIA sem walker ou raiz");
+        return;
+    };
     let fim = Instant::now() + PRAZO_GEMEOS;
-    for i in regras::gemeos_na_tela(elements).into_iter().take(MAX_GEMEOS) {
+    let mut marcas = Vec::new();
+    for &i in gemeos.iter().take(MAX_GEMEOS) {
         if Instant::now() >= fim { break; }
-        let (Some(r), Some(c)) = (elements[i].rect, controles.get(&elements[i].id)) else { continue };
-        let Ok(achado) = ua.element_from_point(uiautomation::types::Point::new((r.0 + r.2) / 2, (r.1 + r.3) / 2)) else { continue };
-        let mesmo_app = matches!((achado.get_process_id(), c.el.get_process_id()), (Ok(a), Ok(b)) if a == b);
-        elements[i].covered = mesmo_app && !sobe_ate(ua, &walker, &achado, &c.el) && !sobe_ate(ua, &walker, &c.el, &achado);
+        let (Some(r), Some(c)) = (elements[i].rect, controles.get(&elements[i].id)) else { break };
+        let Ok(achado) = ua.element_from_point(uiautomation::types::Point::new((r.0 + r.2) / 2, (r.1 + r.3) / 2)) else { break };
+        let coberto = match (achado.get_process_id(), c.el.get_process_id()) {
+            (Ok(a), Ok(b)) if a != b => Some(false),
+            (Ok(_), Ok(_)) => match (sobe_ate(ua, &walker, &raiz, &achado, &c.el), sobe_ate(ua, &walker, &raiz, &c.el, &achado)) {
+                (Some(dentro), Some(container)) => Some(!dentro && !container),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(coberto) = coberto else { break };
+        marcas.push((i, coberto));
     }
+    if marcas.len() < gemeos.len() {
+        eprintln!("gêmeos sem conferência por ponto: {} de {} conferidos", marcas.len(), gemeos.len());
+        return;
+    }
+    for (i, coberto) in marcas { elements[i].covered = coberto; }
 }
 
 /// The `spec.index`-th node with that role and name, in the order `ler` lists elements (breadth first).
