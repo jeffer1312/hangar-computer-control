@@ -34,6 +34,27 @@ pub mod regras {
         }).collect()
     }
 
+    /// Where a real click may go on a control, best first: its center, then along its middle row toward the ends (a GPUI
+    /// toolbar draws its buttons over the middle of the search field).
+    pub fn pontos_de_clique((l, t, r, b): (i32, i32, i32, i32)) -> Vec<(i32, i32)> {
+        let y = t + (b - t) / 2;
+        let mut pontos = vec![(l + (r - l) / 2, y)];
+        for oitavos in [3, 5, 2, 6, 1, 7] {
+            let p = (l + (r - l) * oitavos / 8, y);
+            if !pontos.contains(&p) { pontos.push(p); }
+        }
+        pontos
+    }
+
+    /// What a point query at a control's center says: covered when the control answering there is of the same app and
+    /// is neither the control, inside it, nor one of its containers (a GPUI modal over its page). Another program's
+    /// window says nothing about the app: the app read behind the user's window, or the agent's own cursor.
+    /// `None`: UIA could not tell.
+    pub fn coberto(mesmo_app: Option<bool>, dentro: impl FnOnce() -> Option<bool>, container: impl FnOnce() -> Option<bool>) -> Option<bool> {
+        if !mesmo_app? { return Some(false); }
+        Some(!dentro()? && !container()?)
+    }
+
     pub(crate) fn valor_err(msg: impl Into<String>) -> DesktopError {
         DesktopError::new(ErrorKind::ValueError, msg)
     }
@@ -423,7 +444,7 @@ mod desktop {
     use hcc_protocolo::vez::{ESPERA_VEZ, Turno};
     use std::collections::HashMap;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
-    use uiautomation::UIAutomation;
+    use uiautomation::{UIAutomation, UIElement};
     use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern, UIScrollPattern, UISelectionItemPattern, UITogglePattern, UIValuePattern};
     use uiautomation::types::{ScrollAmount, ToggleState};
 
@@ -599,7 +620,7 @@ mod desktop {
                     let rect = arvore::retangulo(el)?;
                     let na_tela = regras::na_tela([rect.0, rect.1, rect.2, rect.3], padrao(el.is_offscreen())?);
                     match action.kind {
-                        ActionType::Invoke if regras::deve_clicar(&role, na_tela) => entrada::clicar_centro(rect)?,
+                        ActionType::Invoke if regras::deve_clicar(&role, na_tela) => self.clicar_na_frente(el, rect)?,
                         ActionType::Invoke => padrao(padrao(el.get_pattern::<UIInvokePattern>())?.invoke())?,
                         ActionType::SetValue => {
                             let valor = action.value.as_deref().filter(|v| v.chars().count() <= 20000).ok_or_else(|| valor_err("valor inválido"))?;
@@ -623,7 +644,7 @@ mod desktop {
                             }
                         }
                         // UIA Select/Toggle marks without firing Delphi's OnClick; a real click fires it.
-                        ActionType::Select | ActionType::Toggle if na_tela => entrada::clicar_centro(rect)?,
+                        ActionType::Select | ActionType::Toggle if na_tela => self.clicar_na_frente(el, rect)?,
                         ActionType::Select => padrao(padrao(el.get_pattern::<UISelectionItemPattern>())?.select())?,
                         ActionType::Toggle => padrao(padrao(el.get_pattern::<UITogglePattern>())?.toggle())?,
                         ActionType::Check | ActionType::Uncheck => {
@@ -636,7 +657,7 @@ mod desktop {
                                 })
                             };
                             // Same path as toggle: a click on screen fires the app's own click handler.
-                            let alternar = || if na_tela { entrada::clicar_centro(rect) } else { padrao(caixa.toggle()) };
+                            let alternar = || if na_tela { self.clicar_na_frente(el, rect) } else { padrao(caixa.toggle()) };
                             entrega = regras::marcar(action.kind == ActionType::Check, ler, alternar, Duration::from_millis(500))?;
                         }
                         ActionType::Expand => padrao(padrao(el.get_pattern::<UIExpandCollapsePattern>())?.expand())?,
@@ -665,6 +686,16 @@ mod desktop {
             let pronto = Delivery::DeliveredUnverified;
             match action.kind {
                 ActionType::Invoke => {
+                    // GPUI answers Invoke with a click at the control's center, which goes to whatever is drawn there;
+                    // real input can click a free point of it instead.
+                    // Unreadable bounds skip the check: the invoke itself never needed them.
+                    let na_tela = arvore::retangulo(el).ok().filter(|r| padrao(el.is_offscreen()).is_ok_and(|fora| regras::na_tela([r.0, r.1, r.2, r.3], fora)));
+                    if let Some(rect) = na_tela {
+                        let (x, y) = regras::pontos_de_clique(rect)[0];
+                        if arvore::coberto_agora(&self.ua, el, x, y) == Some(true) {
+                            return Err(runtime_err(format!("{}: outro controle do app está no centro deste", recusa::ENTRADA_REAL)).nao_entregue());
+                        }
+                    }
                     // A button that opens a modal dialog may not return until the dialog closes.
                     let invocar = Enviar(padrao(el.get_pattern::<UIInvokePattern>()).map_err(DesktopError::nao_entregue)?);
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -745,6 +776,27 @@ mod desktop {
                 self.janela_do_usuario = None;
             }
             false
+        }
+
+        /// A real click lands on whatever is drawn where it is sent: the first point of the control with no other control
+        /// of the app over it now, so neither a button drawn over its middle nor a modal opened since the read takes it.
+        fn clicar_na_frente(&self, el: &UIElement, rect: (i32, i32, i32, i32)) -> Result<(), DesktopError> {
+            let pontos = regras::pontos_de_clique(rect);
+            let mut sem_resposta = false;
+            for &(x, y) in &pontos {
+                match arvore::coberto_agora(&self.ua, el, x, y) {
+                    Some(true) => {}
+                    Some(false) => return entrada::clicar_em(x, y),
+                    // As before the check when UIA cannot tell at the center; past it, the center is known covered.
+                    None if (x, y) == pontos[0] => {
+                        eprintln!("clique sem conferência por ponto: UIA não respondeu");
+                        return entrada::clicar_em(x, y);
+                    }
+                    None => sem_resposta = true,
+                }
+            }
+            let motivo = if sem_resposta { "o centro do controle está coberto e o UIA não respondeu nos outros pontos; observe novamente" } else { recusa::CONTROLE_COBERTO };
+            Err(runtime_err(motivo).nao_entregue())
         }
 
         fn controle(&self, alvo: Option<&str>) -> Result<&arvore::Controle, DesktopError> {

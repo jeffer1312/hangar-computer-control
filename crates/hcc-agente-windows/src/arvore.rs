@@ -348,14 +348,25 @@ fn sobe_ate(ua: &UIAutomation, walker: &uiautomation::UITreeWalker, raiz: &UIEle
     None
 }
 
+/// Hit-tests the point `(x, y)` of `el`: see `regras::coberto`.
+fn coberto(ua: &UIAutomation, walker: &uiautomation::UITreeWalker, raiz: &UIElement, el: &UIElement, x: i32, y: i32) -> Option<bool> {
+    let achado = ua.element_from_point(uiautomation::types::Point::new(x, y)).ok()?;
+    let mesmo_app = match (achado.get_process_id(), el.get_process_id()) { (Ok(a), Ok(b)) => Some(a == b), _ => None };
+    regras::coberto(mesmo_app, || sobe_ate(ua, walker, raiz, &achado, el), || sobe_ate(ua, walker, raiz, el, &achado))
+}
+
+/// Whether another control of the app is drawn at `(x, y)` of `el` right now.
+pub(crate) fn coberto_agora(ua: &UIAutomation, el: &UIElement, x: i32, y: i32) -> Option<bool> {
+    let (Ok(walker), Ok(raiz)) = (ua.get_control_view_walker(), ua.get_root_element()) else { return None };
+    coberto(ua, &walker, &raiz, el, x, y)
+}
+
 /// Twins checked per read, and the time they may take: a table of identical buttons stays cheap.
 const MAX_GEMEOS: usize = 40;
 const PRAZO_GEMEOS: Duration = Duration::from_millis(1500);
 
-/// Asks UIA which control answers at each twin's center. One of the same app that is neither the twin, inside it,
-/// nor one of its containers is drawn over it (a GPUI modal over its page). Another program's window in front (the
-/// app read behind the user's) says nothing about the app. The marks go out only when every twin on screen was
-/// checked: one left unchecked would look like the only twin in front.
+/// Asks UIA which control answers at each twin's center (`regras::coberto`). The marks go out only when every twin on
+/// screen was checked: one left unchecked would look like the only twin in front.
 fn marcar_cobertos(ua: &UIAutomation, elements: &mut [Element], controles: &HashMap<String, Controle>) {
     let gemeos = regras::gemeos_na_tela(elements, sessao_win::tela_virtual());
     if gemeos.is_empty() { return; }
@@ -368,16 +379,7 @@ fn marcar_cobertos(ua: &UIAutomation, elements: &mut [Element], controles: &Hash
     for &i in gemeos.iter().take(MAX_GEMEOS) {
         if Instant::now() >= fim { break; }
         let (Some(r), Some(c)) = (elements[i].rect, controles.get(&elements[i].id)) else { break };
-        let Ok(achado) = ua.element_from_point(uiautomation::types::Point::new((r.0 + r.2) / 2, (r.1 + r.3) / 2)) else { break };
-        let coberto = match (achado.get_process_id(), c.el.get_process_id()) {
-            (Ok(a), Ok(b)) if a != b => Some(false),
-            (Ok(_), Ok(_)) => match (sobe_ate(ua, &walker, &raiz, &achado, &c.el), sobe_ate(ua, &walker, &raiz, &c.el, &achado)) {
-                (Some(dentro), Some(container)) => Some(!dentro && !container),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(coberto) = coberto else { break };
+        let Some(coberto) = coberto(ua, &walker, &raiz, &c.el, (r.0 + r.2) / 2, (r.1 + r.3) / 2) else { break };
         marcas.push((i, coberto));
     }
     if marcas.len() < gemeos.len() {

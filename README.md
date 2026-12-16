@@ -138,7 +138,11 @@ Todas aceitam `alvo` (nome de um `<nome>-agent.json`); sem ele, vale o `HCC_AGEN
   Escolha abaixo de 80% entre esses controles (o `Atualizar` de um modal e o da página atrás dele), ou de um coberto,
   é desempatada nesta ordem: o único que não está coberto; o Jev vendo cada um contornado de uma cor no print (cerca
   de 1 s); a ajuda visual, valendo o controle sob o clique dela. Sem desempate, volta
-  `parou: ambíguo: N controles <papel> '<nome>' na tela…` e nada é feito. No Linux o
+  `parou: ambíguo: N controles <papel> '<nome>' na tela…` e nada é feito. No Windows, na hora de agir, o agente
+  confere de novo o que está desenhado no ponto: o invoke por acessibilidade (que o GPUI resolve com um clique no centro)
+  é recusado pedindo entrada real quando outro controle do app está no centro, e o clique real vai no primeiro ponto
+  livre da linha do meio do controle (o botão de presença do Hangar fica no centro do campo de busca); sem ponto livre,
+  volta `outro controle do app está na frente deste`. No Linux o
   documento da página rola pela roda do mouse (`scroll` up/down); com um diálogo aberto por cima, a roda vai no
   diálogo. Um caminho de arquivo em `dados` vira a opção de duplo clique no arquivo com esse nome em qualquer
   lista (seletor de arquivos KDE/GTK/Windows). Controle sem nome não ganha clique por coordenada. Retorna um texto com

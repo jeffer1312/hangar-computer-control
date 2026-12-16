@@ -149,9 +149,8 @@ pub(crate) fn gesto(g: Gesto, w: i32, h: i32) -> Result<(), DesktopError> {
     }
 }
 
-/// Real click at the centre of the control, as a person would (pywinauto click_input); the
+/// Real click at a point of the virtual screen, as a person would (pywinauto click_input); the
 /// control may sit on any monitor.
-pub(crate) fn clicar_centro(rect: (i32, i32, i32, i32)) -> Result<(), DesktopError> {
-    let (l, t, r, b) = rect;
-    clicar(Area::virtual_(), Button::Left, l + (r - l) / 2, t + (b - t) / 2)
+pub(crate) fn clicar_em(x: i32, y: i32) -> Result<(), DesktopError> {
+    clicar(Area::virtual_(), Button::Left, x, y)
 }

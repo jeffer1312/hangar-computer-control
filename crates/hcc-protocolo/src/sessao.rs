@@ -17,6 +17,7 @@ pub mod recusa {
     pub const VALOR_NAO_CONFIRMADO: &str = "valor digitado não confirmado";
     pub const REGIAO_SUMIU: &str = "região sumiu";
     pub const ENTRADA_OCUPADA: &str = "outro objetivo está usando teclado e mouse";
+    pub const CONTROLE_COBERTO: &str = "outro controle do app está na frente deste; observe novamente";
 }
 
 /// Python exception class an error travels as (`"<Kind>: <msg>"` on the wire).

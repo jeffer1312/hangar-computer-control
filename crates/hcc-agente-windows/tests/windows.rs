@@ -397,3 +397,26 @@ fn gemeos_para_conferir_por_ponto() {
         el("e7", "Atualizar", Some(hcc_protocolo::Rect(10, 800, 50, 820)))];
     assert_eq!(gemeos_na_tela(&elementos, hcc_protocolo::Rect(0, 0, 1024, 768)), vec![0, 2]);
 }
+
+// The same rule marks twins on a read and refuses a real click at the moment it is sent.
+#[test]
+fn coberto_so_por_outro_controle_do_mesmo_app() {
+    let nao_pergunta = || -> Option<bool> { panic!("another program's window needs no climb") };
+    assert_eq!(coberto(Some(false), nao_pergunta, nao_pergunta), Some(false));
+    assert_eq!(coberto(Some(true), || Some(true), || Some(false)), Some(false), "the control or a part of it");
+    assert_eq!(coberto(Some(true), || Some(false), || Some(true)), Some(false), "a container around it, the page itself");
+    assert_eq!(coberto(Some(true), || Some(false), || Some(false)), Some(true), "a modal drawn over it");
+    assert_eq!(coberto(None, || Some(false), || Some(false)), None);
+    assert_eq!(coberto(Some(true), || None, || Some(false)), None);
+}
+
+// Hangar's search field: the presence button sits on its center, its own text on the left.
+#[test]
+fn clique_tenta_o_centro_e_depois_a_linha_do_meio() {
+    let busca = (284, 8, 704, 34);
+    let pontos = pontos_de_clique(busca);
+    assert_eq!(pontos[0], (494, 21));
+    assert!(pontos.contains(&(389, 21)));
+    assert!(pontos.iter().all(|&(x, y)| busca.0 < x && x < busca.2 && busca.1 < y && y < busca.3));
+    assert_eq!(pontos_de_clique((10, 10, 12, 12)), vec![(11, 11), (10, 11)]);
+}
