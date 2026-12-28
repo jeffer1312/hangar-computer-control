@@ -97,4 +97,7 @@ pub struct Observation {
     pub truncated: bool,
     pub timestamp: f64,
     pub screen: Screen,
+    /// Why the window read may have come without controls, and what the person can do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aviso: Option<String>,
 }

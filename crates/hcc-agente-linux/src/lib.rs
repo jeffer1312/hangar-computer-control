@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+pub mod acessibilidade;
 pub mod arvore;
 pub mod comandos;
 pub mod entrada;
@@ -600,10 +601,13 @@ impl<C: Comandos, T: Arvore> Desktop for LinuxDesktop<C, T> {
             (vec![], false)
         };
         if !self.por_id && self.foreground()? != self.foreground { return Err(runtime("a janela ativa mudou durante a observação; tente novamente")); }
+        let preso = elements.is_empty() && active["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).is_some_and(|p| self.tree.anterior_ao_reinicio(p));
+        let aviso = preso.then(|| format!("{} foi aberto antes de a acessibilidade do sistema ser refeita e não mostra controles; se for um programa que os tenha, feche e abra de novo",
+            active["class"].as_str().filter(|c| !c.is_empty()).unwrap_or("o programa")));
         self.observed_at = Some(Instant::now());
         Ok(Observation { observation_id: String::new(), connected: true, session_id: self.session_id,
             foreground: self.foreground.clone(), windows, elements, apps: self.apps.clone(), truncated,
-            timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| runtime(e.to_string()))?.as_secs_f64(), screen })
+            timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| runtime(e.to_string()))?.as_secs_f64(), screen, aviso })
     }
 
     fn act(&mut self, observed: &Observation, action: &Action) -> Result<Delivery, DesktopError> {

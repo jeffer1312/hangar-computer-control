@@ -1524,7 +1524,7 @@ async fn oversized_secret_mask_fails_closed() {
 
 #[test]
 fn summary_keeps_python_line_order() {
-    let r = Resultado { ok: true, motivo: "pronto".into(), passos: vec!["1. ação [90%]".into()],
+    let r = Resultado { ok: true, motivo: "pronto".into(), aviso: None, passos: vec!["1. ação [90%]".into()],
         tempos: vec!["conexao=0.01s".into(), "total=1.00s".into()],
         captura: Some(PathBuf::from("/registro/tela.png")), registro: Some(PathBuf::from("/registro")), roteiro: None, ultima: None };
     assert_eq!(r.resumo(), "concluído: pronto\n1. ação [90%]\ntempos: conexao=0.01s; total=1.00s\ncaptura: /registro/tela.png\nregistro: /registro");

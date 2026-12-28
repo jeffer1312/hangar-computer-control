@@ -1017,6 +1017,7 @@ async fn ciclo_passos<C: Connector>(op: &Opcoes, conector: &C, sessao: &mut Opti
             if obs.truncated && crate::estado::dialogo_aberto(&obs).is_none() { esqueleto = Some(obs.foreground.clone()); }
         }
         let lido_como = if completa { base.clone() } else { lido_como };
+        r.aviso.clone_from(&obs.aviso);
         let atual = assinatura_tela(&obs);
         sem_tela_nova = if vistas.insert(atual.clone()) { 0 } else { sem_tela_nova + 1 };
         iniciais.get_or_insert_with(|| obs.windows.iter().map(|w| w.id.clone()).collect());

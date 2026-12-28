@@ -45,6 +45,8 @@ struct FakeTree {
     readback: Rc<RefCell<Option<String>>>,
     /// Read before `readback`, one per call: a field that changes between two readings.
     readbacks: Rc<RefCell<std::collections::VecDeque<String>>>,
+    /// Every process is from before the accessibility service was rebuilt.
+    anterior_ao_reinicio: bool,
 }
 
 impl Arvore for FakeTree {
@@ -91,6 +93,7 @@ impl Arvore for FakeTree {
         *self.readback.borrow_mut() = Some(text.into());
         Ok(true)
     }
+    fn anterior_ao_reinicio(&self, _: u32) -> bool { self.anterior_ao_reinicio }
     fn text(&self, node: &usize) -> Result<String, TreeError> {
         self.events.borrow_mut().push(format!("text:{node}"));
         if let Some(lido) = self.readbacks.borrow_mut().pop_front() { return Ok(lido); }
@@ -1171,4 +1174,45 @@ fn an_act_waits_for_the_turn_held_by_another_agent() {
     let observed = desktop.observe(&Scope { window: Some("w0xa".into()), ..Default::default() }).unwrap();
     desktop.act(&observed, &educado).unwrap();
     assert!(hcc_protocolo::vez::Vez::pegar(&caminho, Duration::from_millis(50)).is_ok(), "sem menu aberto, a vez é solta");
+}
+
+/// Two launchers on the same path: the second takes the socket and ends; the first still listens, out of reach.
+#[test]
+fn dead_accessibility_socket_is_told_from_a_live_one() {
+    use hcc_agente_linux::acessibilidade::sem_dono;
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let caminho = dir.path().join("bus_1");
+    let endereco = format!("unix:path={}", caminho.display());
+    assert!(sem_dono(&endereco).is_some(), "socket apagado");
+    let _do_usuario = UnixListener::bind(&caminho).unwrap();
+    assert_eq!(sem_dono(&endereco), None);
+    std::fs::remove_file(&caminho).unwrap();
+    let da_prova = UnixListener::bind(&caminho).unwrap();
+    assert_eq!(sem_dono(&endereco), None);
+    drop(da_prova);
+    assert!(sem_dono(&endereco).is_some(), "socket órfão");
+    // dbus-daemon announces the guid after the path.
+    assert!(sem_dono(&format!("{endereco},guid=7c38a2eb6f72099688d41bd26b321079")).is_some());
+    assert_eq!(sem_dono("tcp:host=127.0.0.1,port=1"), None, "só socket unix é refeito");
+}
+
+#[test]
+fn process_start_is_read_past_a_name_with_spaces_and_parentheses() {
+    let campos: Vec<String> = (3..=52).map(|n| n.to_string()).collect();
+    let stat = format!("41 (a (b) c) {}", campos.join(" "));
+    assert_eq!(hcc_agente_linux::acessibilidade::inicio_em(&stat), Some(22));
+}
+
+#[test]
+fn window_left_without_controls_by_the_rebuilt_service_comes_with_a_note() {
+    let observar = |anterior, elementos| {
+        let (_, commands, mut tree) = desktop(elementos);
+        tree.anterior_ao_reinicio = anterior;
+        commands.active.borrow_mut()["class"] = json!("editor");
+        LinuxDesktop::with_backends(commands, tree, 1000).observe(&Scope::default()).unwrap().aviso
+    };
+    assert!(observar(true, vec![]).is_some_and(|a| a.contains("editor")));
+    assert_eq!(observar(false, vec![]), None);
+    assert_eq!(observar(true, vec![node("push button", "Ok")]), None, "voltou sozinho ao barramento");
 }
