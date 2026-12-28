@@ -85,7 +85,7 @@ async fn consultar(config: Option<PathBuf>, cancel: CancellationToken) -> String
     };
     let texto = match observacao {
         Ok(o) if !o.connected => "indisponível: agente desconectado".to_owned(),
-        Ok(o) => format!("disponível via acessibilidade, {}x{}", o.screen.width, o.screen.height),
+        Ok(o) => format!("disponível via acessibilidade, {}x{}{}", o.screen.width, o.screen.height, o.aviso.map(|a| format!("; {a}")).unwrap_or_default()),
         Err(e) => format!("indisponível: {e}"),
     };
     if let Err(e) = sessao.close().await {
@@ -114,6 +114,7 @@ fn um_passo_json(r: &hcc_laco::resultado::Resultado) -> String {
         "risco": r.ultima.as_ref().map(|u| u.risco),
         "entrega": u.entrega,
         "tela_mudou": u.tela_mudou,
+        "aviso": r.aviso.as_ref().filter(|_| decisao != "agiu"),
     }).to_string()
 }
 

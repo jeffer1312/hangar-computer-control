@@ -64,6 +64,15 @@ ativo) e `wtype`; o que faltar aparece no erro da conexão. O alvo `linux` é au
   clássico `movecursor`/`focuswindow`/`exec`). Programas abrem por `hl.dsp.exec_cmd` ou `exec`.
 - Controles: AT-SPI, com os papéis traduzidos para os nomes da UIA (Button, Edit, MenuItem...).
   No Wayland o AT-SPI só dá posição dentro da janela; a da janela vem do `hyprctl`.
+- Barramento de acessibilidade órfão: um `dbus-run-session` (ou outra sessão gráfica) com o mesmo
+  `XDG_RUNTIME_DIR` e o mesmo `DISPLAY` sobe outro `at-spi-bus-launcher`, que apaga o socket do usuário, cria o
+  dele no lugar e, ao terminar, deixa o endereço anunciado sem dono. O agente percebe na conexão (recusada ou
+  arquivo apagado), encerra o lançador do usuário e o D-Bus sobe outro, com `IsEnabled` e `ScreenReaderEnabled`
+  de volta. Enquanto a outra sessão está viva não há erro: o agente se conecta ao barramento dela.
+- Programa aberto antes desse reinício: GTK3 e Chromium que já estavam no barramento antigo voltam sozinhos;
+  GTK4, Qt e qualquer um aberto durante a falha só voltam se forem fechados e abertos de novo. `estado`, `act` e
+  `objetivo` dizem isso quando a janela lida é um deles e veio sem controles.
+- Prova com `dbus-run-session`: use um `XDG_RUNTIME_DIR` próprio, para não tomar o socket da sessão.
 - Coordenadas: lógicas, relativas ao monitor da janela ativa (escala do monitor já aplicada).
   O print (`grim -o <monitor> -s`) é desse monitor, com no máximo 1280 px de largura.
 - Mouse: `hl.dsp.cursor.move` posiciona e `ydotool click` clica (serviço `ydotool` do usuário).

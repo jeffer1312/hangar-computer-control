@@ -39,6 +39,7 @@ fn obs(elements: Vec<Element>) -> Observation {
         truncated: false,
         timestamp: 0.0,
         screen: Screen { width: 800, height: 600 },
+        aviso: None,
     }
 }
 

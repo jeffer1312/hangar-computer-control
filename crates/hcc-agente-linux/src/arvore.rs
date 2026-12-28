@@ -80,6 +80,8 @@ pub trait Arvore {
     fn set_text(&self, node: &Self::Node, text: &str) -> Result<bool, TreeError>;
     /// Asks for the attributes: Chromium/Electron take it as an assistive technology and build their tree.
     fn despertar(&self, node: &Self::Node) -> Result<(), TreeError>;
+    /// The process is from before the accessibility service was rebuilt and may have stayed on the bus that ended.
+    fn anterior_ao_reinicio(&self, pid: u32) -> bool;
 }
 
 pub struct AtspiTree { runtime: Runtime, connection: AccessibilityConnection }
@@ -89,10 +91,7 @@ fn classify_error(error: impl Into<TreeError>) -> TreeError { error.into() }
 impl AtspiTree {
     pub fn new() -> Result<Self, String> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        let connection = runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(4), AccessibilityConnection::new()).await
-                .map_err(|e| e.to_string())?.map_err(|e| e.to_string())
-        }).map_err(|e| format!("acessibilidade (AT-SPI) indisponível: {e}"))?;
+        let connection = runtime.block_on(crate::acessibilidade::conectar()).map_err(|e| format!("acessibilidade (AT-SPI) indisponível: {e}"))?;
         Ok(Self { runtime, connection })
     }
 
@@ -221,6 +220,8 @@ impl Arvore for AtspiTree {
             Ok(())
         })
     }
+
+    fn anterior_ao_reinicio(&self, pid: u32) -> bool { crate::acessibilidade::anterior_ao_reinicio(pid) }
 }
 
 pub fn nome_papel(role: atspi::Role, estendido: Option<String>) -> String {

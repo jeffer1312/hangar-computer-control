@@ -10,11 +10,14 @@ pub struct Resultado {
     pub registro: Option<PathBuf>,
     pub roteiro: Option<String>,
     pub ultima: Option<UmPasso>,
+    /// The agent's note on the last window read (`Observation::aviso`).
+    pub aviso: Option<String>,
 }
 
 impl Resultado {
     pub fn resumo(&self) -> String {
         let mut linhas = vec![format!("{}: {}", if self.ok { "concluído" } else { "parou" }, self.motivo)];
+        if let Some(a) = self.aviso.as_ref().filter(|_| !self.ok) { linhas.push(format!("aviso: {a}")); }
         linhas.extend(self.passos.iter().cloned());
         linhas.push(format!("tempos: {}", self.tempos.join("; ")));
         linhas.push(self.captura.as_ref().map_or_else(|| "sem captura".into(), |p| format!("captura: {}", p.display())));
@@ -35,4 +38,16 @@ pub struct UmPasso {
     /// What happened to the action, as recentActions shows it ("NOT executed: … usuário ativo").
     pub resultado: Option<String>,
     pub tela_mudou: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_on_the_window_follows_a_run_that_stopped_only() {
+        let resumo = |ok| Resultado { ok, aviso: Some("reabra o programa".into()), ..Default::default() }.resumo();
+        assert!(resumo(false).contains("reabra o programa"));
+        assert!(!resumo(true).contains("reabra o programa"));
+    }
 }

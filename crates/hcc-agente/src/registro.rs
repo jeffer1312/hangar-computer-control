@@ -95,6 +95,7 @@ mod tests {
                 truncated: false,
                 timestamp: 0.0,
                 screen: Screen { width: 1, height: 1 },
+                aviso: None,
             })
         }
         fn act(&mut self, _: &Observation, _: &Action) -> Result<Delivery, DesktopError> {
